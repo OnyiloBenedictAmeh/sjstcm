@@ -55,3 +55,11 @@ test("Homepage Banner editor provides accessible image upload, preview, publicat
   assert.match(js, /\/publication`\, \{ method: "PATCH"/);
   assert.match(js, /You do not have permission to manage homepage banners/);
 });
+
+test("Homepage Banner actions wait for API confirmation and use the returned publication state", () => {
+  assert.match(js, /updatedBanner = await api\(`\$\{homepageBannersEndpoint\}\/\$\{encodeURIComponent\(id\)\}\/publication`/);
+  assert.match(js, /typeof updatedBanner\?\.isPublished !== "boolean"/);
+  assert.match(js, /Banner \$\{updatedBanner\.isPublished \? "published" : "unpublished"\}\./);
+  assert.match(js, /await api\(id \? `\$\{homepageBannersEndpoint\}\/\$\{encodeURIComponent\(id\)\}` : homepageBannersEndpoint/);
+  assert.match(js, /setMessage\("#homepage-banner-form-status", "Saving banner\.\.\."\)/);
+});

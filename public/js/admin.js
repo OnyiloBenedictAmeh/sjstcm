@@ -4044,11 +4044,14 @@ function initializeHomepageBannerManagement() {
       actionButton.textContent = publish ? (banner.isPublished ? "Unpublishing..." : "Publishing...") : "Deleting...";
     }
     try {
-      if (publish) await api(`${homepageBannersEndpoint}/${encodeURIComponent(id)}/publication`, { method: "PATCH", body: JSON.stringify({ isPublished: !banner.isPublished }) });
-      else if (remove) await api(`${homepageBannersEndpoint}/${encodeURIComponent(id)}`, { method: "DELETE" });
+      let updatedBanner;
+      if (publish) {
+        updatedBanner = await api(`${homepageBannersEndpoint}/${encodeURIComponent(id)}/publication`, { method: "PATCH", body: JSON.stringify({ isPublished: !banner.isPublished }) });
+        if (typeof updatedBanner?.isPublished !== "boolean") throw new Error("The server did not confirm the banner publication status.");
+      } else if (remove) await api(`${homepageBannersEndpoint}/${encodeURIComponent(id)}`, { method: "DELETE" });
       else return;
       await loadHomepageBanners();
-      showToast(publish ? `Banner ${banner.isPublished ? "unpublished" : "published"}.` : "Homepage banner deleted.");
+      showToast(publish ? `Banner ${updatedBanner.isPublished ? "published" : "unpublished"}.` : "Homepage banner deleted.");
     } catch (error) {
       if (actionButton?.isConnected) {
         actionButton.disabled = false;

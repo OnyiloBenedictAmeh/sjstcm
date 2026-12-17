@@ -367,6 +367,7 @@ const allowedApiOrigins = new Set([
 ]);
 
 const publicApiCorsMethods = new Map([
+  ["/api/homepage-banners", "GET"],
   ["/api/news", "GET"],
   ["/api/breaking-news", "GET"],
   ["/api/events", "GET"],

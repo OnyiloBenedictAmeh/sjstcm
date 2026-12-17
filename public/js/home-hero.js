@@ -1,3 +1,10 @@
+import {
+  createHomepageBannerIndicator,
+  createHomepageBannerSlide,
+  fetchHomepageBanners,
+  nextHomepageSlideIndex
+} from "./homepage-banner-carousel.js";
+
 "use strict";
 
 (() => {
@@ -116,100 +123,159 @@
 
   if (!carousel || carousel.dataset.initialized === "true") return;
 
-  const slides = [...carousel.querySelectorAll(".home-hero-slide")];
-  const dots = [...carousel.querySelectorAll(".home-hero-dots button")];
-  const pauseButton = carousel.querySelector('[data-hero-action="pause"]');
-  if (slides.length < 2 || dots.length !== slides.length) return;
-
-  let active = Math.max(0, slides.findIndex(slide => slide.classList.contains("is-active")));
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let userPaused = reducedMotion.matches;
-  let hovered = false;
-  let focused = false;
-  let timer;
-
-  carousel.dataset.initialized = "true";
-
-  const isPaused = () => userPaused || hovered || focused || reducedMotion.matches || document.hidden;
-
-  function show(index) {
-    active = (index + slides.length) % slides.length;
-    slides.forEach((slide, i) => {
-      const current = i === active;
-      slide.hidden = !current;
-      slide.classList.toggle("is-active", current);
-      slide.setAttribute("aria-hidden", String(!current));
-    });
-    dots.forEach((dot, i) => {
-      const current = i === active;
-      dot.classList.toggle("is-active", current);
-      dot.setAttribute("aria-pressed", String(current));
-    });
-    slides[active].setAttribute("aria-label", `${active + 1} of ${slides.length}`);
-  }
-
-  function schedule() {
-    window.clearInterval(timer);
-    if (!isPaused()) timer = window.setInterval(() => show(active + 1), 6500);
-    if (pauseButton) {
-      pauseButton.setAttribute("aria-label", userPaused ? "Play slideshow" : "Pause slideshow");
-      pauseButton.setAttribute("aria-pressed", String(userPaused));
-      pauseButton.innerHTML = `<i class="bx ${userPaused ? "bx-play" : "bx-pause"}" aria-hidden="true"></i>`;
+  async function initializeHomepageCarousel() {
+    const slidesHost = carousel.querySelector(".home-hero-slides");
+    const dotsHost = carousel.querySelector(".home-hero-dots");
+    const controls = carousel.querySelector(".home-hero-controls");
+    const fallbackImage = carousel.querySelector("#home-hero-slide-default .home-hero-image");
+    const hideFallbackImage = () => {
+      if (!fallbackImage) return;
+      fallbackImage.classList.add("is-unavailable");
+      fallbackImage.alt = "";
+      fallbackImage.setAttribute("aria-hidden", "true");
+    };
+    fallbackImage?.addEventListener("error", hideFallbackImage, { once: true });
+    if (fallbackImage?.complete && fallbackImage.naturalWidth === 0) hideFallbackImage();
+    try {
+      const banners = await fetchHomepageBanners(window.fetch.bind(window), apiBase, window.location.origin);
+      if (banners.length) {
+        slidesHost.replaceChildren(...banners.map((banner, index) => createHomepageBannerSlide(banner, index, banners.length)));
+        dotsHost.replaceChildren(...banners.map((banner, index) => createHomepageBannerIndicator(banner, index)));
+        dotsHost.hidden = banners.length < 2;
+        controls.hidden = banners.length < 2;
+        carousel.dataset.bannerSource = "published";
+      } else {
+        carousel.dataset.bannerSource = "fallback";
+      }
+    } catch {
+      carousel.dataset.bannerSource = "fallback";
     }
-  }
 
-  dots.forEach((dot, index) => dot.addEventListener("click", () => { show(index); schedule(); }));
-  pauseButton?.addEventListener("click", () => { userPaused = !userPaused; schedule(); });
-  carousel.addEventListener("mouseenter", () => { hovered = true; schedule(); });
-  carousel.addEventListener("mouseleave", () => { hovered = false; schedule(); });
-  carousel.addEventListener("focusin", () => { focused = true; schedule(); });
-  carousel.addEventListener("focusout", event => { if (!carousel.contains(event.relatedTarget)) { focused = false; schedule(); } });
-  document.addEventListener("visibilitychange", schedule);
-  reducedMotion.addEventListener?.("change", schedule);
-  carousel.addEventListener("keydown", event => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "ArrowLeft") { event.preventDefault(); show(active - 1); schedule(); }
-    if (event.key === "ArrowRight") { event.preventDefault(); show(active + 1); schedule(); }
-  });
+    const slides = [...carousel.querySelectorAll(".home-hero-slide")];
+    const dots = [...carousel.querySelectorAll(".home-hero-dots button")];
+    const previousButton = carousel.querySelector('[data-hero-action="previous"]');
+    const nextButton = carousel.querySelector('[data-hero-action="next"]');
+    const pauseButton = carousel.querySelector('[data-hero-action="pause"]');
+    if (!slides.length || carousel.dataset.initialized === "true") return;
 
-  let gesture = null;
-  let suppressClick = false;
-  carousel.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) || event.target.closest("a, button, .home-hero-toolbar")) return;
-    gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, horizontal: false };
-    try { carousel.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional. */ }
-  });
-  carousel.addEventListener("pointermove", event => {
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
-    gesture.dx = event.clientX - gesture.x;
-    gesture.dy = event.clientY - gesture.y;
-    if (Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy)) {
-      gesture.horizontal = true;
-      carousel.classList.add("is-dragging");
+    let active = Math.max(0, slides.findIndex(slide => slide.classList.contains("is-active")));
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let userPaused = false;
+    let hovered = false;
+    let focused = false;
+    let interacting = false;
+    let timer;
+    const listeners = new AbortController();
+    const listenerOptions = { signal: listeners.signal };
+    carousel.dataset.initialized = "true";
+
+    const isPaused = () => userPaused || hovered || focused || interacting || reducedMotion.matches || document.hidden;
+
+    function show(index) {
+      active = nextHomepageSlideIndex(index, 0, slides.length);
+      slides.forEach((slide, i) => {
+        const current = i === active;
+        slide.hidden = !current;
+        slide.classList.toggle("is-active", current);
+        slide.setAttribute("aria-hidden", String(!current));
+      });
+      dots.forEach((dot, i) => {
+        const current = i === active;
+        dot.classList.toggle("is-active", current);
+        dot.setAttribute("aria-pressed", String(current));
+      });
+      slides[active].setAttribute("aria-label", `${active + 1} of ${slides.length}`);
+    }
+
+    function move(direction, manual = true) {
+      if (manual) userPaused = true;
+      show(nextHomepageSlideIndex(active, direction, slides.length));
+      schedule();
+    }
+
+    function schedule() {
+      window.clearInterval(timer);
+      if (slides.length > 1 && !isPaused()) timer = window.setInterval(() => move(1, false), 6500);
+      if (pauseButton) {
+        pauseButton.disabled = reducedMotion.matches;
+        pauseButton.setAttribute("aria-label", reducedMotion.matches ? "Automatic rotation disabled by reduced motion" : userPaused ? "Play slideshow" : "Pause slideshow");
+        pauseButton.setAttribute("aria-pressed", String(userPaused));
+        const icon = document.createElement("i");
+        icon.className = `bx ${userPaused || reducedMotion.matches ? "bx-play" : "bx-pause"}`;
+        icon.setAttribute("aria-hidden", "true");
+        pauseButton.replaceChildren(icon);
+      }
+    }
+
+    dots.forEach((dot, index) => dot.addEventListener("click", () => { userPaused = true; show(index); schedule(); }, listenerOptions));
+    previousButton?.addEventListener("click", () => move(-1), listenerOptions);
+    nextButton?.addEventListener("click", () => move(1), listenerOptions);
+    pauseButton?.addEventListener("click", () => { userPaused = !userPaused; schedule(); }, listenerOptions);
+    carousel.addEventListener("mouseenter", () => { hovered = true; schedule(); }, listenerOptions);
+    carousel.addEventListener("mouseleave", () => { hovered = false; schedule(); }, listenerOptions);
+    carousel.addEventListener("focusin", () => { focused = true; schedule(); }, listenerOptions);
+    carousel.addEventListener("focusout", event => { if (!carousel.contains(event.relatedTarget)) { focused = false; schedule(); } }, listenerOptions);
+    document.addEventListener("visibilitychange", schedule, listenerOptions);
+    if (reducedMotion.addEventListener) reducedMotion.addEventListener("change", schedule, listenerOptions);
+    else reducedMotion.addListener?.(schedule);
+    carousel.addEventListener("keydown", event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "ArrowLeft") { event.preventDefault(); move(-1); }
+      if (event.key === "ArrowRight") { event.preventDefault(); move(1); }
+    }, listenerOptions);
+
+    let gesture = null;
+    let suppressClick = false;
+    carousel.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) || event.target.closest("a, button, .home-hero-toolbar")) return;
+      gesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, horizontal: false };
+      interacting = true;
+      schedule();
+      try { carousel.setPointerCapture(event.pointerId); } catch { /* Pointer capture is optional. */ }
+    }, listenerOptions);
+    carousel.addEventListener("pointermove", event => {
+      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      gesture.dx = event.clientX - gesture.x;
+      gesture.dy = event.clientY - gesture.y;
+      if (Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy)) {
+        gesture.horizontal = true;
+        carousel.classList.add("is-dragging");
+        event.preventDefault();
+      }
+    }, { ...listenerOptions, passive: false });
+    const finishGesture = event => {
+      if (!gesture || (event && gesture.pointerId !== event.pointerId)) return;
+      const completed = gesture;
+      gesture = null;
+      interacting = false;
+      carousel.classList.remove("is-dragging");
+      if (completed.horizontal && Math.abs(completed.dx) >= 48) {
+        if (event?.cancelable) event.preventDefault();
+        userPaused = true;
+        show(nextHomepageSlideIndex(active, completed.dx < 0 ? 1 : -1, slides.length));
+        suppressClick = true;
+        window.setTimeout(() => { suppressClick = false; }, 350);
+      }
+      schedule();
+    };
+    carousel.addEventListener("pointerup", finishGesture, listenerOptions);
+    carousel.addEventListener("pointercancel", finishGesture, listenerOptions);
+    carousel.addEventListener("click", event => {
+      if (!suppressClick) return;
       event.preventDefault();
-    }
-  }, { passive: false });
-  const finishGesture = event => {
-    if (!gesture || (event && gesture.pointerId !== event.pointerId)) return;
-    const completed = gesture;
-    gesture = null;
-    carousel.classList.remove("is-dragging");
-    if (!completed.horizontal || Math.abs(completed.dx) < 48) return;
-    if (event?.cancelable) event.preventDefault();
-    show(active + (completed.dx < 0 ? 1 : -1));
-    schedule();
-    suppressClick = true;
-    window.setTimeout(() => { suppressClick = false; }, 350);
-  };
-  carousel.addEventListener("pointerup", finishGesture);
-  carousel.addEventListener("pointercancel", finishGesture);
-  carousel.addEventListener("click", event => {
-    if (!suppressClick) return;
-    event.preventDefault();
-    event.stopPropagation();
-    suppressClick = false;
-  }, true);
+      event.stopPropagation();
+      suppressClick = false;
+    }, { ...listenerOptions, capture: true });
 
-  show(active);
-  schedule();
+    const cleanup = () => {
+      window.clearInterval(timer);
+      listeners.abort();
+      if (!reducedMotion.addEventListener) reducedMotion.removeListener?.(schedule);
+    };
+    window.addEventListener("pagehide", cleanup, { once: true });
+    show(active);
+    schedule();
+  }
+
+  initializeHomepageCarousel();
 })();
