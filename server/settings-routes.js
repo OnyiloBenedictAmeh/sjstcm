@@ -1,0 +1,88 @@
+import { currentSchoolSettings, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+
+const errorResponse = (res, message, status = 400) => res.status(status).json({ error: message });
+const signatureMatches = (buffer, mime) => {
+  if (!buffer) return false;
+  if (mime === "image/jpeg") return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (mime === "image/png") return buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (mime === "image/webp") return buffer.length > 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP";
+  return false;
+};
+const publicProfile = profile => ({
+  schoolName: profile.name,
+  abbreviation: profile.abbreviation,
+  logoUrl: profile.logoUrl,
+  address: profile.address,
+  phone: profile.phone,
+  email: profile.email,
+  motto: profile.motto,
+  colours: profile.colours,
+  ...(profile.principalPublic && profile.principalName ? { principalName: profile.principalName, principalTitle: profile.principalTitle } : {})
+});
+
+export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePermission, uploadTools) {
+  const admin = [auth, allow("ADMIN"), requirePermission("SYSTEM_MANAGE")];
+  app.get("/api/admin/settings", ...admin, async (req, res) => {
+    try {
+      const [version, sessions, subjects] = await Promise.all([
+        currentSchoolSettings(prisma, req.user.sub),
+        prisma.session.findMany({ orderBy: { name: "desc" }, select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } }),
+        prisma.subject.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } })
+      ]);
+      return res.json({ revision: version.revision, versionId: version.id, settings: version.config, sessions, subjects });
+    } catch (error) { console.error("CENTRAL SETTINGS LOAD ERROR:", error); return errorResponse(res, "Unable to load central settings.", 500); }
+  });
+  app.get("/api/admin/settings/audit", ...admin, async (req, res) => {
+    const section = typeof req.query.section === "string" ? req.query.section : undefined;
+    try { return res.json(await prisma.schoolSettingsAudit.findMany({ where: section ? { section } : {}, include: { actor: { select: { id: true, email: true } }, version: { select: { revision: true } } }, orderBy: { createdAt: "desc" }, take: 100 })); }
+    catch (error) { console.error("CENTRAL SETTINGS AUDIT ERROR:", error); return errorResponse(res, "Unable to load settings history.", 500); }
+  });
+  app.put("/api/admin/settings/:section", ...admin, async (req, res) => {
+    const { section } = req.params, reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "", input = req.body?.settings;
+    if (reason.length < 4 || reason.length > 1000) return errorResponse(res, "A change reason between 4 and 1000 characters is required.");
+    try {
+      const invalid = await validateSettingsSection(prisma, section, input);
+      if (invalid) return errorResponse(res, invalid);
+      const current = await currentSchoolSettings(prisma, req.user.sub);
+      const config = JSON.parse(JSON.stringify(current.config));
+      config[section] = input;
+      const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section, reason, config });
+      return res.json({ revision: version.revision, versionId: version.id, settings: config[section] });
+    } catch (error) { console.error("CENTRAL SETTINGS SAVE ERROR:", error); return errorResponse(res, error?.code === "P2002" ? "Settings changed concurrently. Reload and try again." : "Unable to save settings.", error?.code === "P2002" ? 409 : 500); }
+  });
+
+  if (uploadTools?.imageUpload) {
+    app.post("/api/admin/settings/profile/logo", ...admin, (req, res, next) => {
+      req.uploadType = "content";
+      uploadTools.imageUpload.single("image")(req, res, async error => {
+        if (error) return next(error);
+        if (!req.file) return errorResponse(res, "Choose a school logo image.");
+        try {
+          const bytes = req.file.buffer || await import("node:fs/promises").then(fs => fs.readFile(req.file.path));
+          if (!signatureMatches(bytes, req.file.mimetype)) {
+            await uploadTools.cleanupNewImage({ localPath: req.file.path });
+            return errorResponse(res, "The logo must be a valid JPG, PNG or WebP image.");
+          }
+          const stored = await uploadTools.storeUploadedImage(req.file, "content", "public");
+          const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
+          config.schoolProfile.logoUrl = stored.photoUrl;
+          const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "School logo updated";
+          if (reason.length < 4) return errorResponse(res, "A logo change reason is required.");
+          const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
+          return res.json({ revision: version.revision, settings: config.schoolProfile });
+        } catch (saveError) {
+          console.error("SCHOOL LOGO SAVE ERROR:", saveError);
+          return errorResponse(res, "Unable to save the school logo.", 500);
+        }
+      });
+    });
+  }
+
+  app.get("/api/settings/public", async (_req, res) => {
+    try {
+      const current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
+      const profile = current?.version?.config?.schoolProfile || defaultSchoolSettings().schoolProfile;
+      return res.set("Cache-Control", "public, max-age=300").json(publicProfile(profile));
+    } catch { return errorResponse(res, "Unable to load public school settings.", 500); }
+  });
+}

@@ -30,6 +30,36 @@ test("Results navigation retains permission gates and has responsive shared cont
   assert.match(css, /@media \(max-width: 600px\)/);
 });
 
+test("Phase 5 payment and promotion tools are visible only to their authorized Admin or staff groups", () => {
+  assert.match(html, /data-result-tab="payments"/);
+  assert.match(html, /data-result-tab="promotions"/);
+  assert.match(html, /id="result-card-settings-form"/);
+  assert.match(html, /id="result-card-payment-form"/);
+  assert.match(html, /id="promotion-policy-form"/);
+  assert.match(js, /alumniCan\("BURSARY_PAYMENTS_MANAGE"\)/);
+  assert.match(js, /alumniCan\("RESULT_CARD_SETTINGS_MANAGE"\)/);
+  assert.match(js, /data-promotion-action/);
+});
+
+test("Form Master roster navigation is permission-gated and has a matching management section", () => {
+  assert.match(html, /data-section="form-master"[^>]*hidden/);
+  assert.match(html, /id="section-form-master" hidden/);
+  assert.match(js, /"form-master"\s*:\s*\{\s*title: "Class Roster"\s*\}/);
+  assert.match(js, /section === "form-master"[^{]*FORM_CLASS_MANAGE/);
+  assert.match(js, /currentUser\.role === "STAFF" && alumniCan\("FORM_CLASS_MANAGE"\)/);
+  assert.match(html, /id="form-master-assignment-select"/);
+});
+
+test("Form Master CSV workflow exposes preview, row feedback, and central ID approval", () => {
+  for (const id of ["form-master-csv-form", "form-master-preview-import", "form-master-commit-import", "form-master-import-preview", "form-master-individual-form", "form-master-assignment-form", "pending-student-registrations-list"]) assert.match(html, new RegExp(`id="${id}"`));
+  assert.match(html, /accept="\.csv,text\/csv"/);
+  assert.match(js, /\/preview`/);
+  assert.match(js, /\/import`/);
+  assert.match(js, /The CSV changed after preview/);
+  assert.match(js, /central student ID approval/);
+  assert.match(js, /student-registration-requests/);
+});
+
 test("Homepage Banners navigation and section are permission-gated and linked to the management interface", () => {
   assert.match(html, /data-section="homepage-banners"[^>]*hidden/);
   assert.match(html, /id="section-homepage-banners" hidden/);

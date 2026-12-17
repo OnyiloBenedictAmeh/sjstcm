@@ -353,6 +353,14 @@
   }
 }
 
+@media (max-width: 600px) {
+  .term-results-filters { grid-template-columns: minmax(0, 1fr); }
+  .term-results-average { grid-template-columns: 1fr; }
+  .term-results-average span { font-size: 1.2rem; }
+  .term-results-card { padding: 16px; }
+  .term-results-table { min-width: 980px; }
+}
+
 /* Grouped navigation on narrow screens */
 @media (max-width: 1120px) {
   .site-header nav { gap: 0; }

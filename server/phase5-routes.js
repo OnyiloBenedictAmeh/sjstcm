@@ -1,0 +1,217 @@
+import { currentSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+
+const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
+const fail = (res, message, status = 400) => res.status(status).json({ error: message });
+const clean = value => typeof value === "string" ? value.trim() : "";
+const plain = value => value == null ? null : JSON.parse(JSON.stringify(value));
+
+export function assessPromotion({ results, requiredSubjectIds, subjectRequirements = [], minimumAverage = 40 }) {
+  const bySubject = new Map(results.map(result => [result.subjectId, result]));
+  const missing = requiredSubjectIds.filter(id => !bySubject.has(id));
+  const unresolved = results.filter(result => result.attendance !== "PRESENT" || !Number.isFinite(result.totalScore));
+  if (!requiredSubjectIds.length || missing.length || unresolved.length) return { eligibility: "REVIEW_REQUIRED", average: null, missingSubjectIds: missing, unresolvedSubjectIds: unresolved.map(item => item.subjectId) };
+  const average = results.filter(result => requiredSubjectIds.includes(result.subjectId)).reduce((sum, result) => sum + result.totalScore, 0) / requiredSubjectIds.length;
+  const failedRequirements = subjectRequirements.filter(rule => requiredSubjectIds.includes(rule.subjectId) && (bySubject.get(rule.subjectId)?.totalScore ?? -1) < rule.minimumScore);
+  return { eligibility: average >= minimumAverage && !failedRequirements.length ? "ELIGIBLE" : "INELIGIBLE", average: Math.round(average * 100) / 100, missingSubjectIds: [], unresolvedSubjectIds: [], failedSubjectIds: failedRequirements.map(rule => rule.subjectId) };
+}
+
+export function registerPhase5Routes(app, prisma, auth, allow, requirePermission) {
+  const configForPeriod = async period => {
+    if (period?.settingsVersionId && prisma.schoolSettingsVersion) {
+      const version = await prisma.schoolSettingsVersion.findUnique({ where: { id: period.settingsVersionId }, select: { config: true } });
+      if (version?.config) return version.config;
+    }
+    return (await currentSchoolSettings(prisma, null))?.config || null;
+  };
+  const promotionPolicyForPeriod = async period => {
+    const config = await configForPeriod(period);
+    if (config?.promotion) return { minimumAverage: config.promotion.minimumAverage, subjectRequirements: config.promotion.subjectRequirements };
+    return prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } });
+  };
+  const staffCurrent = async (req, res, next) => {
+    if (req.user.role !== "STAFF") return next();
+    try {
+      const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { employmentStatus: true } });
+      if (profile?.employmentStatus !== "CURRENT") return fail(res, "Current staff employment is required.", 403);
+      return next();
+    } catch { return fail(res, "Unable to verify staff employment.", 500); }
+  };
+  const bursary = [auth, allow("ADMIN", "STAFF"), requirePermission("BURSARY_PAYMENTS_MANAGE"), staffCurrent];
+  const settingsAccess = [auth, allow("ADMIN", "STAFF"), requirePermission("RESULT_CARD_SETTINGS_MANAGE"), staffCurrent];
+  const centralSettingsAdmin = [auth, allow("ADMIN"), requirePermission("SYSTEM_MANAGE")];
+  const promotionAdmin = [auth, allow("ADMIN"), requirePermission("PROMOTIONS_MANAGE")];
+
+  app.get("/api/admin/result-card/settings", ...settingsAccess, async (_req, res) => {
+    try { return res.json(await prisma.resultCardSettings.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} })); }
+    catch { return fail(res, "Unable to load result-card settings.", 500); }
+  });
+  app.get("/api/admin/result-card/sessions", ...bursary, async (_req, res) => {
+    try { return res.json(await prisma.session.findMany({ select: { id: true, name: true }, orderBy: { startDate: "desc" } })); }
+    catch { return fail(res, "Unable to load academic sessions.", 500); }
+  });
+  app.put("/api/admin/result-card/settings", ...centralSettingsAdmin, async (req, res) => {
+    const price = Number(req.body?.price), scope = req.body?.scope, paymentRequired = req.body?.paymentRequired, reason = clean(req.body?.reason), schoolAddress = clean(req.body?.schoolAddress);
+    if (!Number.isFinite(price) || price < 0 || price > 10000000 || (paymentRequired && price <= 0) || !["PER_TERM", "PER_SESSION"].includes(scope) || typeof paymentRequired !== "boolean" || reason.length < 4 || schoolAddress.length > 300) return fail(res, "Enter a valid non-negative price, collection scope, print requirement, school address and change reason. A payment requirement needs a price above zero.");
+    try {
+      const current = await currentSchoolSettings(prisma, req.user.sub);
+      const config = JSON.parse(JSON.stringify(current.config));
+      config.finance = { ...config.finance, price, scope, paymentRequired, schoolAddress };
+      const invalid = await validateSettingsSection(prisma, "finance", config.finance);
+      if (invalid) return fail(res, invalid, 400);
+      const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "finance", reason, config });
+      return res.json({ ...version.config.finance, revision: version.revision });
+    } catch {
+      return fail(res, "Unable to save result-card settings.", 500);
+    }
+  });
+  app.get("/api/admin/result-card/payments", ...bursary, async (req, res) => {
+    try { return res.json(await prisma.resultCardPayment.findMany({ where: { ...(req.query.studentId ? { studentId: String(req.query.studentId) } : {}) }, include: { student: { select: { studentId: true, firstName: true, lastName: true } }, session: { select: { name: true } }, audits: { orderBy: { createdAt: "desc" } } }, orderBy: { paidAt: "desc" } })); }
+    catch { return fail(res, "Unable to load payment records.", 500); }
+  });
+  app.post("/api/admin/result-card/payments", ...bursary, async (req, res) => {
+    const { studentId, sessionId, term } = req.body || {}, amount = Number(req.body?.amount), method = req.body?.method || "CASH", referenceNumber = clean(req.body?.referenceNumber), paidAt = new Date(req.body?.paidAt);
+    if (![studentId, sessionId].every(value => typeof value === "string" && value.trim()) || !TERMS.has(term) || !Number.isFinite(amount) || amount <= 0 || !["CASH", "BANK_DEPOSIT", "OTHER"].includes(method) || !referenceNumber || referenceNumber.length > 100 || !Number.isFinite(paidAt.getTime())) return fail(res, "Student, session, term, positive amount, payment method, receipt/reference and valid date are required.");
+    try {
+      const [student, session, settings] = await Promise.all([prisma.student.findFirst({ where: { OR: [{ id: studentId }, { studentId }] } }), prisma.session.findUnique({ where: { id: sessionId } }), prisma.resultCardSettings.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} })]);
+      if (!student || !session) return fail(res, "Student or academic session was not found.", 404);
+      if (Number(settings.price) <= 0) return fail(res, "Configure a result-card price before recording payments.", 409);
+      if (amount !== Number(settings.price)) return fail(res, `Recorded amount must match the configured result-card price (${Number(settings.price).toFixed(2)}).`, 409);
+      const row = await prisma.$transaction(async tx => {
+        const payment = await tx.resultCardPayment.create({ data: { studentId: student.id, sessionId, term, amount, method, referenceNumber, paidAt, recordedByUserId: req.user.sub } });
+        await tx.resultCardPaymentAudit.create({ data: { paymentId: payment.id, actorUserId: req.user.sub, action: "RECORDED", reason: "Payment recorded by bursary staff", after: plain(payment) } });
+        return payment;
+      });
+      return res.status(201).json(row);
+    } catch (error) { return fail(res, error?.code === "P2002" ? "That receipt/reference number is already recorded." : "Unable to record payment.", error?.code === "P2002" ? 409 : 500); }
+  });
+  app.patch("/api/admin/result-card/payments/:paymentId", ...bursary, async (req, res) => {
+    const reason = clean(req.body?.reason), data = {};
+    for (const key of ["studentId", "sessionId", "term", "method", "referenceNumber"]) if (Object.hasOwn(req.body || {}, key)) data[key] = req.body[key];
+    if (Object.hasOwn(req.body || {}, "amount")) data.amount = Number(req.body.amount);
+    if (Object.hasOwn(req.body || {}, "paidAt")) data.paidAt = new Date(req.body.paidAt);
+    if (reason.length < 4 || !Object.keys(data).length || (data.amount != null && (!Number.isFinite(data.amount) || data.amount <= 0)) || (data.term && !TERMS.has(data.term)) || (data.method && !["CASH", "BANK_DEPOSIT", "OTHER"].includes(data.method)) || (data.referenceNumber != null && (!clean(data.referenceNumber) || clean(data.referenceNumber).length > 100)) || (data.paidAt && !Number.isFinite(data.paidAt.getTime()))) return fail(res, "Provide valid correction fields and a reason of at least four characters.");
+    try {
+      const before = await prisma.resultCardPayment.findUnique({ where: { id: req.params.paymentId } });
+      if (!before) return fail(res, "Payment not found.", 404);
+      if (before.status !== "CONFIRMED") return fail(res, "Reversed payments cannot be corrected.", 409);
+      const settings = await prisma.resultCardSettings.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
+      if (data.amount != null && data.amount !== Number(settings.price)) return fail(res, "Corrected amount must match the configured result-card price.", 409);
+      if (data.studentId && !await prisma.student.findUnique({ where: { id: data.studentId } })) return fail(res, "Corrected student was not found.", 404);
+      if (data.sessionId && !await prisma.session.findUnique({ where: { id: data.sessionId } })) return fail(res, "Corrected session was not found.", 404);
+      const after = await prisma.$transaction(async tx => {
+        const changed = await tx.resultCardPayment.update({ where: { id: before.id }, data });
+        await tx.resultCardPaymentAudit.create({ data: { paymentId: before.id, actorUserId: req.user.sub, action: "CORRECTED", reason, before: plain(before), after: plain(changed) } });
+        return changed;
+      });
+      return res.json(after);
+    } catch { return fail(res, "Unable to correct payment.", 500); }
+  });
+  app.post("/api/admin/result-card/payments/:paymentId/reverse", ...bursary, async (req, res) => {
+    const reason = clean(req.body?.reason);
+    if (reason.length < 4) return fail(res, "A reversal reason of at least four characters is required.");
+    try {
+      const before = await prisma.resultCardPayment.findUnique({ where: { id: req.params.paymentId } });
+      if (!before) return fail(res, "Payment not found.", 404);
+      if (before.status !== "CONFIRMED") return fail(res, "Payment is already reversed.", 409);
+      const after = await prisma.$transaction(async tx => {
+        const changed = await tx.resultCardPayment.update({ where: { id: before.id }, data: { status: "REVERSED", reversedAt: new Date(), reverseReason: reason } });
+        await tx.resultCardPaymentAudit.create({ data: { paymentId: before.id, actorUserId: req.user.sub, action: "REVERSED", reason, before: plain(before), after: plain(changed) } });
+        return changed;
+      });
+      return res.json(after);
+    } catch { return fail(res, "Unable to reverse payment.", 500); }
+  });
+
+  // The public results endpoint remains payment-free. Only this identity-scoped
+  // official-card payload applies the configured payment gate.
+  app.get("/api/student/results/card", auth, allow("STUDENT"), async (req, res) => {
+    const sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
+    if (!sessionId || !TERMS.has(term)) return fail(res, "Choose a session and term.");
+    try {
+      const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, enrollments: { where: { sessionId }, include: { class: true } } } });
+      if (!student) return fail(res, "Student profile not found.", 404);
+      const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, include: { session: true } });
+      if (!period) return fail(res, "No result period exists for this session and term.", 404);
+      const enrollment = student.enrollments[0];
+      if (!enrollment || !await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: enrollment.classId } })) return fail(res, "Results have not been published for this student.", 404);
+      const settings = await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
+      if (settings?.paymentRequired) {
+        const payment = await prisma.resultCardPayment.findFirst({ where: { studentId: student.id, sessionId, status: "CONFIRMED", ...(settings.scope === "PER_TERM" ? { term } : {}) } });
+        if (!payment) return fail(res, "Confirmed payment is required before the official result card can be printed.", 402);
+      }
+      if (!clean(settings?.schoolAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
+      const results = await prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } });
+      return res.json({ school: { name: "St. Joseph's Science and Technical College, Makurdi", address: settings.schoolAddress }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName }, class: enrollment.class, session: period.session, term, results: results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance })) });
+    } catch { return fail(res, "Unable to load official result card.", 500); }
+  });
+
+  app.get("/api/admin/promotions/policy", ...promotionAdmin, async (_req, res) => {
+    try { return res.json(await prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: { include: { subject: true } } } })); }
+    catch { return fail(res, "Unable to load promotion policy.", 500); }
+  });
+  app.put("/api/admin/promotions/policy", ...promotionAdmin, async (req, res) => {
+    const minimumAverage = Number(req.body?.minimumAverage), reason = clean(req.body?.reason), rules = req.body?.subjectRequirements;
+    if (!Number.isFinite(minimumAverage) || minimumAverage < 0 || minimumAverage > 100 || reason.length < 4 || !Array.isArray(rules) || rules.some(rule => !clean(rule.subjectId) || !Number.isInteger(Number(rule.minimumScore)) || Number(rule.minimumScore) < 0 || Number(rule.minimumScore) > 100)) return fail(res, "Provide a 0–100 average, valid subject pass scores and a change reason.");
+    try {
+      const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
+      config.promotion = { ...config.promotion, minimumAverage, subjectRequirements: rules.map(rule => ({ subjectId: clean(rule.subjectId), minimumScore: Number(rule.minimumScore) })) };
+      const invalid = await validateSettingsSection(prisma, "promotion", config.promotion);
+      if (invalid) return fail(res, invalid, 400);
+      const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "promotion", reason, config });
+      return res.json({ minimumAverage, subjectRequirements: config.promotion.subjectRequirements, revision: version.revision });
+    } catch { return fail(res, "Unable to save promotion policy.", 500); }
+  });
+  app.get("/api/admin/promotions/candidates", ...promotionAdmin, async (req, res) => {
+    const { resultPeriodId, classId } = req.query;
+    if (!resultPeriodId || !classId) return fail(res, "Choose a result period and class.");
+    try {
+      const period = await prisma.resultPeriod.findUnique({ where: { id: String(resultPeriodId) } });
+      if (!period) return fail(res, "Result period not found.", 404);
+      const [requirements, enrollments, submissions, policy] = await Promise.all([
+        prisma.classSubjectRequirement.findMany({ where: { classId: String(classId), sessionId: period.sessionId } }),
+        prisma.enrollment.findMany({ where: { classId: String(classId), sessionId: period.sessionId, status: "ENROLLED" }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true } } } }),
+        prisma.resultSubmission.findMany({ where: { resultPeriodId: String(resultPeriodId), classId: String(classId), status: "APPROVED" }, include: { results: true } }),
+        promotionPolicyForPeriod(period)
+      ]);
+      const required = requirements.map(row => row.subjectId), results = submissions.flatMap(submission => submission.results);
+      return res.json(enrollments.map(enrollment => {
+        const applicable = results.filter(row => row.studentId === enrollment.studentId);
+        const assessment = assessPromotion({ results: applicable, requiredSubjectIds: required, subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
+        return { enrollmentId: enrollment.id, student: enrollment.student, ...assessment };
+      }));
+    } catch { return fail(res, "Unable to calculate promotion candidates.", 500); }
+  });
+  app.post("/api/admin/promotions/decisions", ...promotionAdmin, async (req, res) => {
+    const { enrollmentId, resultPeriodId, action } = req.body || {}, reason = clean(req.body?.reason);
+    if (!enrollmentId || !resultPeriodId || !["APPROVE", "WITHHOLD", "DEFER"].includes(action) || reason.length < 4) return fail(res, "Choose an enrollment, result period, decision and reason.");
+    try {
+      const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true } });
+      const period = await prisma.resultPeriod.findUnique({ where: { id: resultPeriodId } });
+      if (!enrollment || !period || enrollment.sessionId !== period.sessionId) return fail(res, "Enrollment and approved result period do not match.", 409);
+      const duplicate = await prisma.promotionDecision.findFirst({ where: { studentId: enrollment.studentId, resultPeriodId, sourceClassId: enrollment.classId } });
+      if (duplicate) return fail(res, "A decision already exists for this student and result period.", 409);
+      const policy = await promotionPolicyForPeriod(period);
+      const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId } });
+      const submissions = await prisma.resultSubmission.findMany({ where: { resultPeriodId, classId: enrollment.classId, status: "APPROVED" }, include: { results: true } });
+      const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
+      const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
+      if (action === "APPROVE") {
+        const targetClassId = clean(req.body?.targetClassId), targetSessionId = clean(req.body?.targetSessionId);
+        if (!targetClassId || !targetSessionId || targetSessionId === enrollment.sessionId) return fail(res, "Approval requires a destination class and a different academic session.");
+        data.targetClassId = targetClassId; data.targetSessionId = targetSessionId;
+      }
+      const decision = await prisma.$transaction(async tx => {
+        if (action === "APPROVE") {
+          const target = await tx.session.findUnique({ where: { id: data.targetSessionId } });
+          const klass = await tx.class.findUnique({ where: { id: data.targetClassId } });
+          if (!target || !klass) throw new Error("TARGET_NOT_FOUND");
+          const newEnrollment = await tx.enrollment.create({ data: { studentId: enrollment.studentId, classId: data.targetClassId, sessionId: data.targetSessionId, status: "ENROLLED" } });
+          data.targetEnrollmentId = newEnrollment.id;
+          await tx.enrollment.update({ where: { id: enrollment.id }, data: { status: "PROMOTED" } });
+        }
+        return tx.promotionDecision.create({ data });
+      });
+      return res.status(201).json({ decision, assessment });
+    } catch (error) { return fail(res, error?.code === "P2002" ? "Student already has an enrollment in the destination session." : error?.message === "TARGET_NOT_FOUND" ? "Destination class or session not found." : "Unable to save promotion decision.", error?.code === "P2002" ? 409 : error?.message === "TARGET_NOT_FOUND" ? 404 : 500); }
+  });
+}

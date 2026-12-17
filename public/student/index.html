@@ -197,7 +197,32 @@
 
 
     <!-- =========================
-         ACADEMIC HISTORY
+         PUBLISHED TERM RESULTS
+    ========================== -->
+
+    <section class="section" aria-labelledby="term-results-heading">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">SCHOOL PUBLISHED RESULTS</span>
+          <h2 id="term-results-heading">Published term results</h2>
+          <p class="lead">View results for a session and term after the school publishes them.</p>
+        </div>
+      </div>
+      <div class="card term-results-card">
+        <div class="content-toolbar term-results-filters">
+          <label for="term-results-session"><span>Academic session</span><select id="term-results-session" disabled><option value="">Loading sessions...</option></select></label>
+          <label for="term-results-term"><span>Term</span><select id="term-results-term" disabled><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label>
+          <button class="button secondary" id="official-result-card" type="button" disabled>Print official result card</button>
+        </div>
+        <p id="official-result-card-status" class="form-status" role="status" aria-live="polite"></p>
+        <p id="term-results-status" class="form-status" role="status" aria-live="polite">Loading published results...</p>
+        <div id="term-results-summary"></div>
+        <div id="term-results-table"></div>
+      </div>
+    </section>
+
+    <!-- =========================
+         LEGACY ACADEMIC HISTORY
     ========================== -->
 
     <section
@@ -214,12 +239,11 @@
           </span>
 
           <h2 id="records-heading">
-            Academic history
+            Legacy academic records
           </h2>
 
           <p class="lead">
-            Review your academic performance and records
-            across school sessions.
+            Historical records remain separate from the published term results above.
           </p>
 
         </div>
@@ -359,6 +383,7 @@
 
 
   <script src="js/student.js"></script>
+  <script type="module" src="js/student-results.js"></script>
 
 </body>
 

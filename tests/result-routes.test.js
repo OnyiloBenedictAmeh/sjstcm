@@ -139,6 +139,8 @@ before(async () => {
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => {
   for (const rows of Object.values(db)) rows.splice(0);
+  users.teacher.permissions = ["RESULTS_ENTRY"];
+  users.helper.permissions = [];
   db.class.push({ id: "class1", name: "JSS 1" });
   db.session.push({ id: "session1", name: "2026/2027" });
   db.staffProfile.push({ id: "staff1", userId: "teacher", fullName: "Teacher One", employmentStatus: "CURRENT" }, { id: "staff2", userId: "helper", fullName: "Teacher Two", employmentStatus: "CURRENT" });
@@ -185,6 +187,7 @@ test("only primary assigned teachers can enter results and primary changes are a
   assert.equal(db.teachingAssignment.find(row => row.id === primary.id).isPrimary, false);
   assert.equal(db.teachingAssignment.find(row => row.id === helper.id).isPrimary, true);
   assert.equal((await call(`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/roster`, "teacher")).status, 403);
+  users.helper.permissions = ["RESULTS_ENTRY"];
   assert.equal((await call(`/api/teacher/results/assignments/${helper.id}/periods/${period.id}/draft`, "helper", "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 13 }] })).status, 200);
   assert.equal(db.studentSubjectResult.length, 1, "a primary-teacher handoff must keep one student/subject result");
   const audit = await call(`/api/admin/results/assignments/${helper.id}/audit`, "admin");
@@ -194,6 +197,52 @@ test("only primary assigned teachers can enter results and primary changes are a
   db.teachingAssignment.push({ id: "legacy-assignment", staffProfileId: "staff1", classId: "class1", subjectId: science.id, sessionId: "session1", isPrimary: false });
   assert.equal((await call("/api/admin/results/assignments/legacy-assignment/primary", "admin", "PATCH", { reason: "Initial primary designation" })).status, 200);
   assert.equal(db.teachingAssignment.find(row => row.id === "legacy-assignment").isPrimary, true);
+});
+
+test("teacher result endpoints require current authorized primary staff", async () => {
+  const math = await createSubject("Mathematics");
+  await requireSubjects([math.id]);
+  const primary = await assign("staff1", math.id);
+  const secondary = await assign("staff2", math.id, false);
+  const period = await createPeriod();
+  const routes = [
+    ["/api/teacher/results/assignments", "GET"],
+    ["/api/teacher/results/periods", "GET"],
+    [`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/roster`, "GET"],
+    [`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/draft`, "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 12, examScore: 20 }, { enrollmentId: "enroll2", attendance: "ABSENT" }] }],
+    [`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/submit`, "POST"]
+  ];
+  for (const [path, method, body] of routes) {
+    assert.equal((await call(path, null, method, body)).status, 401, `${method} ${path} requires authentication`);
+    assert.equal((await call(path, "studentUser", method, body)).status, 403, `${method} ${path} requires STAFF role`);
+  }
+
+  assert.equal((await call("/api/teacher/results/assignments", "teacher")).status, 200);
+  assert.equal((await call("/api/teacher/results/periods", "teacher")).status, 200);
+  assert.equal((await call(routes[2][0], "teacher")).status, 200);
+  assert.equal((await call(routes[3][0], "teacher", "PUT", routes[3][2])).status, 200);
+  assert.equal((await call(routes[4][0], "teacher", "POST")).status, 200);
+
+  users.teacher.permissions = [];
+  for (const [path, method, body] of routes) {
+    assert.equal((await call(path, "teacher", method, body)).status, 403, `${method} ${path} requires RESULTS_ENTRY`);
+  }
+
+  users.teacher.permissions = ["RESULTS_ENTRY"];
+  db.staffProfile.find(profile => profile.userId === "teacher").employmentStatus = "FORMER";
+  for (const [path, method, body] of routes) {
+    assert.equal((await call(path, "teacher", method, body)).status, 403, `${method} ${path} requires current employment`);
+  }
+
+  users.helper.permissions = ["RESULTS_ENTRY"];
+  const nonPrimaryRoutes = [
+    [`/api/teacher/results/assignments/${secondary.id}/periods/${period.id}/roster`, "GET"],
+    [`/api/teacher/results/assignments/${secondary.id}/periods/${period.id}/draft`, "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 12 }] }, "helper"],
+    [`/api/teacher/results/assignments/${secondary.id}/periods/${period.id}/submit`, "POST", undefined, "helper"]
+  ];
+  for (const [path, method, body, user = "helper"] of nonPrimaryRoutes) {
+    assert.equal((await call(path, user, method, body)).status, 403, `${method} ${path} requires the primary teaching assignment`);
+  }
 });
 
 test("result-entry teachers can list only periods for their current primary active assignments", async () => {
@@ -242,6 +291,96 @@ test("score limits, enrollment scope, duplicate entries, and server totals are e
   assert.equal(db.studentSubjectResult[0].totalScore, 100);
   assert.equal(db.studentSubjectResult[1].attendance, "ABSENT");
   assert.equal(db.studentSubjectResult[1].totalScore, null);
+});
+
+test("four CA components are bounded and the server derives subtotal, total and grade", async () => {
+  const math = await createSubject("Mathematics");
+  const assignment = await assign("staff1", math.id);
+  const period = await createPeriod();
+  const draftUrl = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}/draft`;
+  assert.equal((await call(draftUrl, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: 11, ca2Score: 0, ca3Score: 0, ca4Score: 0, examScore: 60 }] })).status, 400);
+  const saved = await call(draftUrl, "teacher", "PUT", { entries: [
+    { enrollmentId: "enroll1", ca1Score: 10, ca2Score: 10, ca3Score: 10, ca4Score: 10, examScore: 60, totalScore: 1 },
+    { enrollmentId: "enroll2", ca1Score: 0, ca2Score: 0, ca3Score: 0, ca4Score: 0, examScore: 39 }
+  ] });
+  assert.equal(saved.status, 200);
+  assert.equal(db.studentSubjectResult[0].caScore, 40);
+  assert.equal(db.studentSubjectResult[0].totalScore, 100, "client total is ignored");
+  assert.equal(db.studentSubjectResult[0].grade, "A");
+  assert.equal(db.studentSubjectResult[1].caScore, 0);
+  assert.equal(db.studentSubjectResult[1].totalScore, 39);
+  assert.equal(db.studentSubjectResult[1].grade, "F");
+});
+
+test("component drafts cannot submit while incomplete and absent students stay unranked", async () => {
+  const math = await createSubject("Mathematics");
+  const assignment = await assign("staff1", math.id);
+  const period = await createPeriod();
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  await call(`${path}/draft`, "teacher", "PUT", { entries: [
+    { enrollmentId: "enroll1", ca1Score: 10, ca2Score: 10, ca3Score: 10, ca4Score: null, examScore: 60 },
+    { enrollmentId: "enroll2", attendance: "ABSENT" }
+  ] });
+  assert.equal(db.studentSubjectResult[0].totalScore, null);
+  assert.equal((await call(`${path}/submit`, "teacher", "POST")).status, 409);
+  const complete = await call(`${path}/draft`, "teacher", "PUT", { entries: [
+    { enrollmentId: "enroll1", ca1Score: 10, ca2Score: 10, ca3Score: 10, ca4Score: 10, examScore: 60 },
+    { enrollmentId: "enroll2", attendance: "ABSENT" }
+  ] });
+  assert.equal(complete.status, 200);
+  assert.equal(db.studentSubjectResult[1].ca1Score, null);
+  assert.equal(db.studentSubjectResult[1].caScore, null);
+});
+
+test("approved complete results receive competition positions and tied scores share rank", async () => {
+  const math = await createSubject("Mathematics");
+  const assignment = await assign("staff1", math.id);
+  const period = await createPeriod();
+  db.enrollment.push(
+    { id: "enroll3", studentId: "student3", classId: "class1", sessionId: "session1", status: "ENROLLED" },
+    { id: "enroll4", studentId: "student4", classId: "class1", sessionId: "session1", status: "ENROLLED" }
+  );
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  const entry = (enrollmentId, total) => {
+    let ca = Math.max(0, total - 60);
+    const components = [0, 0, 0, 0].map(() => { const value = Math.min(ca, 10); ca -= value; return value; });
+    return { enrollmentId, ca1Score: components[0], ca2Score: components[1], ca3Score: components[2], ca4Score: components[3], examScore: total - Math.max(0, total - 60) };
+  };
+  await call(`${path}/draft`, "teacher", "PUT", { entries: [entry("enroll1", 90), entry("enroll2", 90), entry("enroll3", 75), { enrollmentId: "enroll4", attendance: "ABSENT" }] });
+  const submitted = await call(`${path}/submit`, "teacher", "POST");
+  assert.equal(submitted.status, 200);
+  const submission = await json(submitted);
+  const approved = await call(`/api/admin/results/submissions/${submission.id}/review`, "reviewer", "POST", { action: "APPROVED" });
+  assert.equal(approved.status, 200);
+  assert.deepEqual(db.studentSubjectResult.map(row => row.position ?? null), [1, 1, 3, null]);
+});
+
+test("grade boundaries are assigned from server totals and aggregate-only legacy results stay component-free", async () => {
+  const math = await createSubject("Mathematics");
+  const assignment = await assign("staff1", math.id);
+  const period = await createPeriod();
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}/draft`;
+  for (const [score, grade] of [[70,"A"],[60,"B"],[50,"C"],[45,"D"],[40,"E"],[39,"F"]]) {
+    let ca = Math.min(score, 40);
+    const components = [0, 0, 0, 0].map(() => { const value = Math.min(ca, 10); ca -= value; return value; });
+    const response = await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: components[0], ca2Score: components[1], ca3Score: components[2], ca4Score: components[3], examScore: score - Math.min(score, 40) }] });
+    assert.equal(response.status, 200);
+    const result = db.studentSubjectResult.find(row => row.enrollmentId === "enroll1");
+    assert.equal(result.grade, grade, `grade boundary for ${score}`);
+  }
+  await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 24, examScore: 50 }] });
+  const legacy = db.studentSubjectResult.find(row => row.enrollmentId === "enroll1");
+  assert.equal(legacy.caScore, 24);
+  assert.deepEqual([legacy.ca1Score, legacy.ca2Score, legacy.ca3Score, legacy.ca4Score], [null, null, null, null]);
+  assert.equal(legacy.totalScore, 74);
+  assert.equal(legacy.grade, "A");
+  await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: 5, ca2Score: null, ca3Score: null, ca4Score: null, examScore: 50 }] });
+  assert.equal(legacy.caScore, 24, "the old aggregate remains until all four replacement components are entered");
+  assert.deepEqual([legacy.ca1Score, legacy.ca2Score, legacy.ca3Score, legacy.ca4Score], [5, null, null, null]);
+  await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: 5, ca2Score: 6, ca3Score: null, ca4Score: null, examScore: 50 }] });
+  assert.equal(legacy.caScore, 24, "the old aggregate remains while replacement components are still partial");
+  await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: 5, ca2Score: 6, ca3Score: 7, ca4Score: 8, examScore: 50 }] });
+  assert.equal(legacy.caScore, 26, "the aggregate switches to the component subtotal when all components are entered");
 });
 
 test("draft submission requires full roster, review transitions record actor and reason", async () => {
@@ -311,5 +450,45 @@ test("student result retrieval is identity-scoped and returns only class-publish
   const results = await json(visible);
   assert.equal(results.length, 1);
   assert.equal("studentId" in results[0], false);
+  assert.equal(results[0].sessionId, "session1");
+  assert.equal(results[0].term, "FIRST");
   assert.equal(results[0].totalScore, 97);
+  const filtered = await call("/api/student/results?sessionId=session2&term=SECOND", "studentUser");
+  assert.deepEqual(await json(filtered), []);
+  const suppliedIdentity = await call("/api/student/results?studentId=student2", "studentUser");
+  assert.equal(suppliedIdentity.status, 200, "browser-supplied student IDs do not change the authenticated identity scope");
+  assert.equal((await json(suppliedIdentity))[0].totalScore, 97);
+  assert.equal((await call("/api/student/results?term=FOURTH", "studentUser")).status, 400);
+});
+
+test("student results can be filtered by session and term without exposing unpublished or another student's rows", async () => {
+  const math = await createSubject("Mathematics");
+  db.session.push({ id: "session2", name: "2027/2028" });
+  db.student.push({ id: "student3", userId: "anotherStudent", studentId: "SJ-003" });
+  db.enrollment.push({ id: "enroll3", studentId: "student1", classId: "class1", sessionId: "session2", status: "ENROLLED" });
+  const first = await prisma.resultPeriod.create({ data: { sessionId: "session1", term: "FIRST" } });
+  const second = await prisma.resultPeriod.create({ data: { sessionId: "session1", term: "SECOND" } });
+  const otherSession = await prisma.resultPeriod.create({ data: { sessionId: "session2", term: "FIRST" } });
+  const unpublished = await prisma.resultPeriod.create({ data: { sessionId: "session2", term: "SECOND" } });
+  const makeResult = (id, studentId, enrollmentId, period, sessionId, totalScore) => ({ id, resultPeriodId: period.id, studentId, enrollmentId, classId: "class1", sessionId, subjectId: math.id, submissionId: `submission-${id}`, attendance: "PRESENT", caScore: 30, examScore: totalScore - 30, totalScore });
+  db.studentSubjectResult.push(
+    makeResult("r-first", "student1", "enroll1", first, "session1", 75),
+    makeResult("r-second", "student1", "enroll1", second, "session1", 85),
+    makeResult("r-other-session", "student1", "enroll3", otherSession, "session2", 90),
+    makeResult("r-unpublished", "student1", "enroll3", unpublished, "session2", 99),
+    makeResult("r-other-student", "student3", "enroll2", first, "session1", 100)
+  );
+  db.classResultPublication.push(
+    { id: "pub-first", resultPeriodId: first.id, classId: "class1" },
+    { id: "pub-second", resultPeriodId: second.id, classId: "class1" },
+    { id: "pub-other-session", resultPeriodId: otherSession.id, classId: "class1" }
+  );
+
+  const allOwnPublished = await json(await call("/api/student/results", "studentUser"));
+  assert.deepEqual(allOwnPublished.map(row => row.totalScore), [75, 85, 90]);
+  assert.equal(allOwnPublished.some(row => row.totalScore === 99 || row.totalScore === 100), false);
+  const oneSession = await json(await call("/api/student/results?sessionId=session1", "studentUser"));
+  assert.deepEqual(oneSession.map(row => row.term), ["FIRST", "SECOND"]);
+  const oneTerm = await json(await call("/api/student/results?sessionId=session1&term=SECOND", "studentUser"));
+  assert.deepEqual(oneTerm.map(row => row.totalScore), [85]);
 });

@@ -1107,13 +1107,9 @@ async function loadSchoolSettings() {
       );
 
 
-    const schoolName =
-      String(
-        settings?.school_name ||
-        settings?.SCHOOL_NAME ||
-        settings?.schoolName ||
-        "St. Joseph's Science and Technical College, Makurdi"
-      ).trim();
+    const schoolName = String(settings?.schoolName || "St. Joseph's Science and Technical College").trim();
+    const abbreviation = String(settings?.abbreviation || "SJSTC").trim();
+    const logoUrl = typeof settings?.logoUrl === "string" ? settings.logoUrl : "";
 
 
     const brandText =
@@ -1129,12 +1125,18 @@ async function loadSchoolSettings() {
 
         const fullName =
           $(".brand-full", element);
+        const shortName = $(".brand-short", element);
+        const location = $(".brand-location", element);
+        const logo = $("img", element);
 
         if (fullName) {
           fullName.textContent = schoolName;
         } else if (!$("img", element)) {
           element.textContent = brandText;
         }
+        if (shortName) shortName.textContent = abbreviation;
+        if (location && settings?.address) location.textContent = settings.address;
+        if (logo && logoUrl) { logo.src = contentImageUrl(logoUrl); logo.alt = `${schoolName} logo`; }
 
       }
     );
@@ -1167,9 +1169,25 @@ async function loadSchoolSettings() {
     if (footerStrong) {
 
       footerStrong.textContent =
-        brandText;
+        [schoolName, settings?.address].filter(Boolean).join(", ");
 
     }
+
+    $$(".footer-logo").forEach(image => {
+      if (logoUrl) { image.src = contentImageUrl(logoUrl); image.alt = `${schoolName} logo`; }
+    });
+    if (settings?.motto) {
+      const motto = $(".footer > div:first-child p");
+      if (motto) motto.textContent = settings.motto;
+    }
+    const colours = settings?.colours || {};
+    for (const [key, value] of [["--ink", colours.navy], ["--accent", colours.accent], ["--gold", colours.gold]]) {
+      if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value)) document.documentElement.style.setProperty(key, value);
+    }
+    $$('[data-school-address]').forEach(node => { node.textContent = settings?.address || ""; });
+    $$('[data-school-contact="phone"]').forEach(node => { node.textContent = settings?.phone || ""; });
+    $$('[data-school-contact="email"]').forEach(node => { node.textContent = settings?.email || ""; });
+    $$('[data-school-principal]').forEach(node => { node.textContent = settings?.principalName || ""; });
 
 
     const footerSmall =

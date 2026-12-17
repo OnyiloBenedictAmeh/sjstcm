@@ -485,6 +485,10 @@ async function load() {
                   </th>
 
                   <th>
+                    Position
+                  </th>
+
+                  <th>
                     Remark
                   </th>
 
@@ -544,6 +548,10 @@ async function load() {
                             )
                           : "—"
                       }
+                    </td>
+
+                    <td>
+                      ${record.position ?? "—"}
                     </td>
 
                     <td>

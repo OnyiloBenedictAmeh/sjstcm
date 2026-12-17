@@ -311,12 +311,24 @@ async function loadCurrentUser() {
   const canResultsManage = alumniCan("ACADEMICS_MANAGE");
   const canResultsReview = alumniCan("RESULTS_REVIEW");
   const canResultsEntry = currentUser.role === "STAFF" && alumniCan("RESULTS_ENTRY");
+  const canResultPayments = currentUser.role === "ADMIN" || (currentUser.role === "STAFF" && alumniCan("BURSARY_PAYMENTS_MANAGE"));
+  const canResultSettings = currentUser.role === "ADMIN" || (currentUser.role === "STAFF" && alumniCan("RESULT_CARD_SETTINGS_MANAGE"));
+  const canPromotions = currentUser.role === "ADMIN";
+  const canFormMaster = currentUser.role === "STAFF" && alumniCan("FORM_CLASS_MANAGE");
+  if ($("#form-master-nav-item")) $("#form-master-nav-item").hidden = !canFormMaster;
+  if ($("#section-form-master")) $("#section-form-master").hidden = !canFormMaster;
+  if ($("#school-settings-nav-item")) $("#school-settings-nav-item").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
+  if ($("#section-settings")) $("#section-settings").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
+  if ($("#form-master-assignment-admin")) $("#form-master-assignment-admin").hidden = !canStudentsManage;
+  if ($("#pending-student-registrations-admin")) $("#pending-student-registrations-admin").hidden = !canStudentsManage;
   const resultNav = $("#results-nav-item");
-  if (resultNav) resultNav.hidden = !(canResultsManage || canResultsReview || canResultsEntry);
-  if ($("#section-results")) $("#section-results").hidden = !(canResultsManage || canResultsReview || canResultsEntry);
+  if (resultNav) resultNav.hidden = !(canResultsManage || canResultsReview || canResultsEntry || canResultPayments || canResultSettings);
+  if ($("#section-results")) $("#section-results").hidden = !(canResultsManage || canResultsReview || canResultsEntry || canResultPayments || canResultSettings || canPromotions);
   document.querySelectorAll('[data-result-tab="dashboard"],[data-result-tab="assignments"]').forEach(node => { node.hidden = !canResultsManage; });
   document.querySelectorAll('[data-result-tab="review"],[data-result-tab="broadsheet"]').forEach(node => { node.hidden = !canResultsReview; });
   document.querySelectorAll('[data-result-tab="workspace"]').forEach(node => { node.hidden = !canResultsEntry; });
+  document.querySelectorAll('[data-result-tab="payments"]').forEach(node => { node.hidden = !(canResultPayments || canResultSettings); });
+  document.querySelectorAll('[data-result-tab="promotions"]').forEach(node => { node.hidden = !canPromotions; });
   for (const [section, allowed] of [["students", canStudentsView], ["staff", canStaffView], ["academics", canAcademicsView]]) {
     const nav = document.querySelector('[data-section="' + section + '"]');
     const panel = document.getElementById("section-" + section);
@@ -452,6 +464,10 @@ const sectionInfo = {
     title: "Students"
   },
 
+  "form-master": {
+    title: "Class Roster"
+  },
+
   staff: {
     title: "Staff"
   },
@@ -494,6 +510,10 @@ const sectionInfo = {
 
   messages: {
     title: "Messages"
+  },
+
+  settings: {
+    title: "School Settings"
   }
 
 };
@@ -502,11 +522,13 @@ const sectionInfo = {
 function openSection(section) {
 
   if (!sectionInfo[section]) return;
+  if (section === "settings" && (currentUser?.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE"))) { showLockedDoor(); return; }
 
   if (section === "students" && !alumniCan("STUDENTS_VIEW") && !alumniCan("STUDENTS_MANAGE")) {
     showLockedDoor();
     return;
   }
+  if (section === "form-master" && (currentUser?.role !== "STAFF" || !alumniCan("FORM_CLASS_MANAGE"))) { showLockedDoor(); return; }
   if (section === "staff" && !alumniCan("STAFF_VIEW") && !alumniCan("STAFF_MANAGE")) {
     showLockedDoor();
     return;
@@ -515,7 +537,7 @@ function openSection(section) {
     showLockedDoor();
     return;
   }
-  if (section === "results" && !alumniCan("ACADEMICS_MANAGE") && !alumniCan("RESULTS_REVIEW") && !(currentUser?.role === "STAFF" && alumniCan("RESULTS_ENTRY"))) { showLockedDoor(); return; }
+  if (section === "results" && !alumniCan("ACADEMICS_MANAGE") && !alumniCan("RESULTS_REVIEW") && !(currentUser?.role === "STAFF" && (alumniCan("RESULTS_ENTRY") || alumniCan("BURSARY_PAYMENTS_MANAGE") || alumniCan("RESULT_CARD_SETTINGS_MANAGE")))) { showLockedDoor(); return; }
   if (section === "homepage-banners" && !canManageHomepageBanners()) { showLockedDoor(); return; }
 
 
@@ -5558,6 +5580,7 @@ async function loadResultPeriods() {
   resultState.periods = await api("/api/admin/results/periods");
   const opts = resultState.periods.map(period => ({ ...period, id: period.id, label: `${period.session?.name || "Session"} · ${resultTermName(period.term)}` }));
   for (const selector of ["#teacher-period-select", "#broadsheet-period-select"]) setSelectOptions(selector, opts, item => item.label, "Choose a result period");
+  for (const selector of ["#promotion-period-select"]) setSelectOptions(selector, opts, item => item.label, "Choose a result period");
   const list = $("#result-period-list");
   if (list) list.innerHTML = resultState.periods.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Term</th><th>Created</th></tr></thead><tbody>${resultState.periods.map(p => `<tr><td>${escapeHTML(p.session?.name)}</td><td>${escapeHTML(resultTermName(p.term))}</td><td>${escapeHTML(formatDate(p.createdAt))}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No result periods have been created.</p>';
 }
@@ -5590,12 +5613,23 @@ function renderTeacherRoster(data) {
   resultState.roster = data;
   const host = $("#teacher-roster"); if (!host) return;
   const locked = !["DRAFT", "RETURNED", null].includes(data.submission?.status);
-  host.innerHTML = `<div class="section-intro"><div><h3>${escapeHTML(data.assignment.class.name)} · ${escapeHTML(data.assignment.subject.name)}</h3><p>${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))} · <span class="result-status ${resultStatusClass(data.submission?.status)}">${escapeHTML(resultStatus(data.submission?.status))}</span></p></div><span>${data.roster.length} students</span></div><div class="table-wrap"><table class="data-table result-entry-table"><thead><tr><th>Student</th><th>Attendance</th><th>CA / 40</th><th>Examination / 60</th><th>Total / 100</th></tr></thead><tbody>${data.roster.map(row => `<tr data-enrollment="${escapeHTML(row.enrollmentId)}"><td><strong>${escapeHTML(studentFullName(row))}</strong><small>${escapeHTML(row.studentId || "")}</small></td><td><select data-result-attendance aria-label="Attendance for ${escapeHTML(studentFullName(row))}" ${locked ? "disabled" : ""}><option value="PRESENT" ${row.result?.attendance !== "ABSENT" ? "selected" : ""}>Present</option><option value="ABSENT" ${row.result?.attendance === "ABSENT" ? "selected" : ""}>Absent</option></select></td><td><input data-result-ca type="number" min="0" max="40" step="1" inputmode="numeric" aria-label="CA score out of 40 for ${escapeHTML(studentFullName(row))}" value="${row.result?.caScore ?? ""}" ${locked || row.result?.attendance === "ABSENT" ? "disabled" : ""}></td><td><input data-result-exam type="number" min="0" max="60" step="1" inputmode="numeric" aria-label="Examination score out of 60 for ${escapeHTML(studentFullName(row))}" value="${row.result?.examScore ?? ""}" ${locked || row.result?.attendance === "ABSENT" ? "disabled" : ""}></td><td data-result-total>${row.result?.attendance === "ABSENT" ? "Absent" : row.result?.totalScore == null ? "Not entered" : escapeHTML(row.result.totalScore)}</td></tr>`).join("")}</tbody></table></div><div class="form-actions"><button class="button secondary" type="button" data-save-result-draft ${locked ? "disabled" : ""}>Save draft</button><button class="button" type="button" data-submit-results ${locked ? "disabled" : ""}>Submit for review</button></div>`;
-  setElementText("#teacher-result-status", locked ? `This submission is ${resultStatus(data.submission.status).toLowerCase()} and cannot be edited.` : "Scores are saved by the server; totals appear after saving.");
+  host.innerHTML = `<div class="section-intro"><div><h3>${escapeHTML(data.assignment.class.name)} · ${escapeHTML(data.assignment.subject.name)}</h3><p>${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))} · <span class="result-status ${resultStatusClass(data.submission?.status)}">${escapeHTML(resultStatus(data.submission?.status))}</span></p></div><span>${data.roster.length} students</span></div><div class="table-wrap"><table class="data-table result-entry-table"><thead><tr><th>Student</th><th>Attendance</th><th>CA1 / ${data.assessmentPolicy.caMaxima[0]}</th><th>CA2 / ${data.assessmentPolicy.caMaxima[1]}</th><th>CA3 / ${data.assessmentPolicy.caMaxima[2]}</th><th>CA4 / ${data.assessmentPolicy.caMaxima[3]}</th><th>CA subtotal / ${data.assessmentPolicy.caMaxima.reduce((a,b)=>a+b,0)}</th><th>Examination / ${data.assessmentPolicy.examinationMaximum}</th><th>Total / ${data.assessmentPolicy.totalMaximum}</th></tr></thead><tbody>${data.roster.map(row => { const result = row.result || {}, absent = result.attendance === "ABSENT", disabled = locked || absent; const input = (index, key) => `<input data-result-ca-component="${index}" type="number" min="0" max="${data.assessmentPolicy.caMaxima[index-1]}" step="1" inputmode="numeric" aria-label="CA${index} score out of ${data.assessmentPolicy.caMaxima[index-1]} for ${escapeHTML(studentFullName(row))}" value="${result[key] ?? ""}" ${disabled ? "disabled" : ""}>`; return `<tr data-enrollment="${escapeHTML(row.enrollmentId)}" ${result.caScore != null && ![result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].some(value => value != null) ? `data-result-legacy-ca="${escapeHTML(result.caScore)}"` : ""}><td><strong>${escapeHTML(studentFullName(row))}</strong><small>${escapeHTML(row.studentId || "")}</small></td><td><select data-result-attendance aria-label="Attendance for ${escapeHTML(studentFullName(row))}" ${locked ? "disabled" : ""}><option value="PRESENT" ${!absent ? "selected" : ""}>Present</option><option value="ABSENT" ${absent ? "selected" : ""}>Absent</option></select></td><td>${input(1,"ca1Score")}</td><td>${input(2,"ca2Score")}</td><td>${input(3,"ca3Score")}</td><td>${input(4,"ca4Score")}</td><td data-result-ca-subtotal>${absent ? "Absent" : result.caScore == null ? "Not entered" : `${escapeHTML(result.caScore)}${trLegacy(result)}`}</td><td><input data-result-exam type="number" min="0" max="${data.assessmentPolicy.examinationMaximum}" step="1" inputmode="numeric" aria-label="Examination score out of ${data.assessmentPolicy.examinationMaximum} for ${escapeHTML(studentFullName(row))}" value="${result.examScore ?? ""}" ${disabled ? "disabled" : ""}></td><td data-result-total>${absent ? "Absent" : result.totalScore == null ? "Not entered" : escapeHTML(result.totalScore)}</td></tr>`; }).join("")}</tbody></table></div><p class="muted">Enter four CA scores and an examination score. Subtotals, totals and grades are calculated by the server after saving.</p><div class="form-actions"><button class="button secondary" type="button" data-save-result-draft ${locked ? "disabled" : ""}>Save draft</button><button class="button" type="button" data-submit-results ${locked ? "disabled" : ""}>Submit for review</button></div>`;
+  setElementText("#teacher-result-status", locked ? `This submission is ${resultStatus(data.submission.status).toLowerCase()} and cannot be edited.` : "Scores are saved by the server; calculated values appear after saving.");
 }
 
+function trLegacy(result) { return result.caScore != null && [result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].some(value => value == null) ? " · saved aggregate" : ""; }
+
 function teacherEntries() {
-  return [...document.querySelectorAll("#teacher-roster tr[data-enrollment]")].map(tr => ({ enrollmentId: tr.dataset.enrollment, attendance: tr.querySelector("[data-result-attendance]").value, caScore: tr.querySelector("[data-result-attendance]").value === "ABSENT" ? null : tr.querySelector("[data-result-ca]").value === "" ? null : Number(tr.querySelector("[data-result-ca]").value), examScore: tr.querySelector("[data-result-attendance]").value === "ABSENT" ? null : tr.querySelector("[data-result-exam]").value === "" ? null : Number(tr.querySelector("[data-result-exam]").value) }));
+  return [...document.querySelectorAll("#teacher-roster tr[data-enrollment]")].map(tr => {
+    const attendance = tr.querySelector("[data-result-attendance]").value;
+    const entry = { enrollmentId: tr.dataset.enrollment, attendance, examScore: attendance === "ABSENT" || tr.querySelector("[data-result-exam]").value === "" ? null : Number(tr.querySelector("[data-result-exam]").value) };
+    const inputs = [...tr.querySelectorAll("[data-result-ca-component]")];
+    if (attendance !== "ABSENT" && inputs.some(input => input.value !== "")) {
+      inputs.forEach(input => { entry[`ca${input.dataset.resultCaComponent}Score`] = input.value === "" ? null : Number(input.value); });
+    } else if (attendance !== "ABSENT" && tr.dataset.resultLegacyCa != null) entry.caScore = Number(tr.dataset.resultLegacyCa);
+    else inputs.forEach(input => { entry[`ca${input.dataset.resultCaComponent}Score`] = null; });
+    return entry;
+  });
 }
 
 async function openTeacherRoster() {
@@ -5646,13 +5680,16 @@ async function loadBroadsheet() {
   if (!periodId || !classId) throw new Error("Choose a result period and class.");
   const data = await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/broadsheet`);
   const subjects = data.requirements.map(r => r.subject);
-  $("#broadsheet-view").innerHTML = `<div class="broadsheet-heading"><h2>SJSTCM · ${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))}</h2><p>${escapeHTML(window.adminClasses?.find(c => c.id === classId)?.name || "Class")} · ${data.published ? "Published" : "Not published"}</p></div><div class="table-wrap"><table class="data-table broadsheet-table"><thead><tr><th>Student</th>${subjects.map(s => `<th>${escapeHTML(s.name)}<small>CA · Exam · Total</small></th>`).join("")}</tr></thead><tbody>${data.students.map(student => `<tr><td>${escapeHTML(studentFullName(student))}<small>${escapeHTML(student.studentId || "")}</small></td>${subjects.map(subject => { const r = student.results.find(item => item.subjectId === subject.id); return `<td>${!r ? "Not entered" : r.attendance === "ABSENT" ? "Absent" : `${r.caScore == null ? "—" : escapeHTML(r.caScore)} · ${r.examScore == null ? "—" : escapeHTML(r.examScore)} · ${r.totalScore == null ? "Not entered" : escapeHTML(r.totalScore)}`}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
+  $("#broadsheet-view").innerHTML = `<div class="broadsheet-heading"><h2>SJSTCM · ${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))}</h2><p>${escapeHTML(window.adminClasses?.find(c => c.id === classId)?.name || "Class")} · ${data.published ? "Published" : "Not published"}</p></div><div class="table-wrap"><table class="data-table broadsheet-table"><thead><tr><th>Student</th>${subjects.map(s => `<th>${escapeHTML(s.name)}<small>CA1 · CA2 · CA3 · CA4 · Subtotal · Exam · Total · Grade · Position</small></th>`).join("")}</tr></thead><tbody>${data.students.map(student => `<tr><td><strong>${escapeHTML(studentFullName(student))}</strong><small>${escapeHTML(student.studentId || "")}</small></td>${subjects.map(subject => { const r = student.results.find(item => item.subjectId === subject.id); return `<td>${!r ? "Not entered" : r.attendance === "ABSENT" ? "Absent" : `${[r.ca1Score,r.ca2Score,r.ca3Score,r.ca4Score].map(value => value == null ? "—" : escapeHTML(value)).join(" · ")} · ${r.caScore == null ? "—" : escapeHTML(r.caScore)} · ${r.examScore == null ? "—" : escapeHTML(r.examScore)} · ${r.totalScore == null ? "Not entered" : escapeHTML(r.totalScore)} · ${escapeHTML(r.grade || "—")} · ${escapeHTML(r.position ?? "—")}`}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
   setElementText("#broadsheet-status", data.published ? "Published class result." : "Broadsheet preview. Results are not yet published.");
 }
 
 function initializeResultUI() {
   const canManage = resultCanManage(), canReview = resultCanReview(), canEntry = currentUser?.role === "STAFF" && alumniCan("RESULTS_ENTRY");
-  if (!canManage && !canReview && !canEntry) return;
+  const canPayments = currentUser?.role === "ADMIN" || (currentUser?.role === "STAFF" && alumniCan("BURSARY_PAYMENTS_MANAGE"));
+  const canSettings = currentUser?.role === "ADMIN" || (currentUser?.role === "STAFF" && alumniCan("RESULT_CARD_SETTINGS_MANAGE"));
+  const canPromotions = currentUser?.role === "ADMIN";
+  if (!canManage && !canReview && !canEntry && !canPayments && !canSettings && !canPromotions) return;
   document.querySelectorAll("[data-result-tab]").forEach(button => button.addEventListener("click", () => {
     const tab = button.dataset.resultTab;
     document.querySelectorAll("[data-result-tab]").forEach(item => item.classList.toggle("active", item === button));
@@ -5660,8 +5697,16 @@ function initializeResultUI() {
     if (tab === "review") loadResultReview().then(loadPublicationControls).catch(error => showToast(error.message, "error"));
   }));
   const sessions = window.adminSessions || [], classes = window.adminClasses || [];
+  if ($("#result-card-settings-form")) $("#result-card-settings-form").hidden = !canSettings;
+  if ($("#result-card-payment-form")) $("#result-card-payment-form").hidden = !canPayments;
+  if ($("#result-card-payments-list")) $("#result-card-payments-list").parentElement.hidden = !canPayments;
+  for (const selector of ['#result-card-payment-form [name="sessionId"]']) setSelectOptions(selector, sessions, item => item.name, "Choose session");
+  setSelectOptions("#promotion-target-session", sessions, item => item.name, "Choose destination session");
+  setSelectOptions("#promotion-target-class", classes, item => item.name, "Choose destination class");
+  setSelectOptions("#promotion-class-select", classes, item => item.name, "Choose class");
   for (const selector of ['#result-period-form [name="sessionId"]', '#result-requirements-form [name="sessionId"]', '#result-assignment-form [name="sessionId"]']) setSelectOptions(selector, sessions, x => x.name);
   for (const selector of ['#result-requirements-form [name="classId"]', '#result-assignment-form [name="classId"]', '#broadsheet-class-select']) setSelectOptions(selector, classes, x => x.name);
+  for (const selector of ["#promotion-period-select"]) setSelectOptions(selector, resultState.periods, item => `${item.session?.name || "Session"} · ${resultTermName(item.term)}`, "Choose a result period");
   for (const selector of ['#result-assignment-form [name="subjectId"]']) setSelectOptions(selector, resultState.subjects, x => x.name);
   $("#result-requirements-form [name=sessionId]")?.addEventListener("change", () => loadResultRequirements($("#result-requirements-form [name=classId]").value).catch(e => showToast(e.message, "error")));
   $("#result-requirements-form [name=classId]")?.addEventListener("change", e => loadResultRequirements(e.target.value).catch(error => showToast(error.message, "error")));
@@ -5672,7 +5717,7 @@ function initializeResultUI() {
   $("#result-assignment-list")?.addEventListener("click", async event => { const button = event.target.closest("[data-primary-assignment]"); if (!button) return; const reason = window.prompt("Reason for changing the primary result-entry teacher (optional):") || ""; try { await api(`/api/admin/results/assignments/${encodeURIComponent(button.dataset.primaryAssignment)}/primary`, { method: "PATCH", body: JSON.stringify({ reason }) }); await loadResultAssignments(); } catch (error) { showToast(error.message, "error"); } });
   $("#teacher-roster-load")?.addEventListener("click", () => openTeacherRoster().catch(error => setMessage("#teacher-result-status", error.message, "error")));
   $("#teacher-assignment-select")?.addEventListener("change", refreshTeacherPeriodOptions);
-  $("#teacher-roster")?.addEventListener("change", event => { if (event.target.matches("[data-result-attendance]")) { const tr = event.target.closest("tr"); const absent = event.target.value === "ABSENT"; tr.querySelector("[data-result-ca]").disabled = absent; tr.querySelector("[data-result-exam]").disabled = absent; if (absent) { tr.querySelector("[data-result-ca]").value = ""; tr.querySelector("[data-result-exam]").value = ""; } tr.querySelector("[data-result-total]").textContent = absent ? "Absent" : "Not entered"; } });
+  $("#teacher-roster")?.addEventListener("change", event => { if (event.target.matches("[data-result-attendance]")) { const tr = event.target.closest("tr"); const absent = event.target.value === "ABSENT"; tr.querySelectorAll("[data-result-ca-component]").forEach(input => { input.disabled = absent; if (absent) input.value = ""; }); tr.querySelector("[data-result-exam]").disabled = absent; if (absent) tr.querySelector("[data-result-exam]").value = ""; tr.querySelector("[data-result-ca-subtotal]").textContent = absent ? "Absent" : "Not entered"; tr.querySelector("[data-result-total]").textContent = absent ? "Absent" : "Not entered"; } });
   $("#teacher-roster")?.addEventListener("click", async event => { const save = event.target.closest("[data-save-result-draft]"), submit = event.target.closest("[data-submit-results]"); if (!save && !submit) return; try { const assignmentId = $("#teacher-assignment-select").value, periodId = $("#teacher-period-select").value; const entries = teacherEntries(); if (save) await api(`/api/teacher/results/assignments/${encodeURIComponent(assignmentId)}/periods/${encodeURIComponent(periodId)}/draft`, { method: "PUT", body: JSON.stringify({ entries }) }); if (submit) { await api(`/api/teacher/results/assignments/${encodeURIComponent(assignmentId)}/periods/${encodeURIComponent(periodId)}/draft`, { method: "PUT", body: JSON.stringify({ entries }) }); await api(`/api/teacher/results/assignments/${encodeURIComponent(assignmentId)}/periods/${encodeURIComponent(periodId)}/submit`, { method: "POST", body: "{}" }); } await openTeacherRoster(); setMessage("#teacher-result-status", save ? "Draft saved by the server." : "Submitted for review.", "success"); } catch (error) { setMessage("#teacher-result-status", error.message, "error"); } });
   $("#result-review-queue")?.addEventListener("submit", async event => { const form = event.target.closest(".result-review-form"); if (!form) return; event.preventDefault(); const action = event.submitter?.value; try { await api(`/api/admin/results/submissions/${encodeURIComponent(form.dataset.submission)}/review`, { method: "POST", body: JSON.stringify({ action, reason: form.elements.reason.value }) }); await loadResultReview(); showToast(action === "APPROVED" ? "Submission approved." : "Submission returned with feedback."); } catch (error) { showToast(error.message, "error"); } });
   $("#result-refresh")?.addEventListener("click", () => initializeResultData().catch(e => showToast(e.message, "error")));
@@ -5680,11 +5725,59 @@ function initializeResultUI() {
   $("#broadsheet-load")?.addEventListener("click", () => loadBroadsheet().catch(e => setMessage("#broadsheet-status", e.message, "error")));
   $("#broadsheet-print")?.addEventListener("click", () => window.print());
   $("#result-publication-controls")?.addEventListener("click", async event => { if (!event.target.closest("#publish-class-results")) return; const periodId = $("#publish-period-select")?.value, classId = $("#publish-class-select")?.value; if (!periodId || !classId) { setMessage("#publish-status", "Choose a period and class.", "error"); return; } try { await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/publish`, { method: "POST", body: "{}" }); setMessage("#publish-status", "Class results published.", "success"); } catch (error) { setMessage("#publish-status", error.message, "error"); } });
+  $("#result-card-settings-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; const fields = Object.fromEntries(new FormData(form)); fields.paymentRequired = form.elements.paymentRequired.checked; try { await api("/api/admin/result-card/settings", { method: "PUT", body: JSON.stringify(fields) }); setMessage("#result-card-settings-status", "Payment settings saved.", "success"); await loadPhase5Data(); } catch (error) { setMessage("#result-card-settings-status", error.message, "error"); } });
+  $("#result-card-payment-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; try { await api("/api/admin/result-card/payments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }); setMessage("#result-card-payment-status", "Payment recorded and receipt reference saved.", "success"); form.reset(); await loadPhase5Payments(); } catch (error) { setMessage("#result-card-payment-status", error.message, "error"); } });
+  $("#result-card-payments-refresh")?.addEventListener("click", () => loadPhase5Payments().catch(error => setMessage("#result-card-payment-status", error.message, "error")));
+  $("#result-card-payments-list")?.addEventListener("click", async event => { const reverse = event.target.closest("[data-reverse-payment]"), correct = event.target.closest("[data-correct-payment]"); if (correct) { const amount = window.prompt("Correct amount (must equal the configured result-card price):"); if (amount == null) return; const referenceNumber = window.prompt("Correct receipt/reference number:"); if (referenceNumber == null) return; const reason = window.prompt("Reason for correcting this payment:"); if (!reason || reason.trim().length < 4) return showToast("A correction reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(correct.dataset.correctPayment)}`, { method: "PATCH", body: JSON.stringify({ amount: Number(amount), referenceNumber, reason }) }); await loadPhase5Payments(); showToast("Payment corrected and audited."); } catch (error) { showToast(error.message, "error"); } return; } if (!reverse) return; const reason = window.prompt("Enter the reason for reversing this payment:"); if (!reason || reason.trim().length < 4) return showToast("A reversal reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(reverse.dataset.reversePayment)}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }); await loadPhase5Payments(); showToast("Payment reversed and audited."); } catch (error) { showToast(error.message, "error"); } });
+  $("#promotion-policy-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget, lines = form.elements.subjectRequirements.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean); const subjectRequirements = lines.map(line => { const [subjectId, minimumScore] = line.split(",").map(value => value.trim()); return { subjectId, minimumScore: Number(minimumScore) }; }); if (subjectRequirements.some(rule => !rule.subjectId || !Number.isFinite(rule.minimumScore))) return setMessage("#promotion-policy-status", "Use one subject ID and minimum score separated by a comma on each line.", "error"); try { await api("/api/admin/promotions/policy", { method: "PUT", body: JSON.stringify({ minimumAverage: Number(form.elements.minimumAverage.value), subjectRequirements, reason: form.elements.reason.value }) }); setMessage("#promotion-policy-status", "Promotion policy saved and audited.", "success"); } catch (error) { setMessage("#promotion-policy-status", error.message, "error"); } });
+  $("#promotion-candidates-load")?.addEventListener("click", () => loadPromotionCandidates().catch(error => setMessage("#promotion-candidates-status", error.message, "error")));
+  $("#promotion-candidates-list")?.addEventListener("click", async event => { const button = event.target.closest("[data-promotion-action]"); if (!button) return; const action = button.dataset.promotionAction, reason = window.prompt(`Reason for ${action.toLowerCase()} decision:`); if (!reason || reason.trim().length < 4) return showToast("A decision reason is required.", "error"); const body = { enrollmentId: button.dataset.enrollment, resultPeriodId: $("#promotion-period-select").value, action, reason }; if (action === "APPROVE") { body.targetClassId = $("#promotion-target-class").value; body.targetSessionId = $("#promotion-target-session").value; } try { await api("/api/admin/promotions/decisions", { method: "POST", body: JSON.stringify(body) }); await loadPromotionCandidates(); showToast("Promotion decision saved."); } catch (error) { showToast(error.message, "error"); } });
+  if (canSettings) loadPhase5Data().catch(error => setMessage("#result-card-settings-status", error.message, "error"));
+  if (canPayments) { loadPhase5Payments().catch(error => setMessage("#result-card-payment-status", error.message, "error")); loadPhase5Sessions().catch(error => setMessage("#result-card-payment-status", error.message, "error")); }
+  if (canPromotions) loadPromotionPolicy().catch(error => setMessage("#promotion-policy-status", error.message, "error"));
   initializeResultData().catch(error => { const status = $("#teacher-result-status"); if (status) status.textContent = error.message; });
+}
+
+async function loadPhase5Data() {
+  const form = $("#result-card-settings-form"); if (!form) return;
+  const settings = await api("/api/admin/result-card/settings");
+  form.elements.price.value = Number(settings.price);
+  form.elements.scope.value = settings.scope;
+  form.elements.paymentRequired.checked = settings.paymentRequired;
+  form.elements.schoolAddress.value = settings.schoolAddress || "";
+  form.elements.reason.value = "";
+}
+
+async function loadPhase5Payments() {
+  const rows = await api("/api/admin/result-card/payments");
+  const host = $("#result-card-payments-list"); if (!host) return;
+  host.innerHTML = rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Session / term</th><th>Amount</th><th>Receipt</th><th>Method</th><th>Status</th><th>Action</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHTML(`${row.student?.firstName || ""} ${row.student?.lastName || ""}`)}<small>${escapeHTML(row.student?.studentId || "")}</small></td><td>${escapeHTML(row.session?.name || "")} · ${escapeHTML(resultTermName(row.term))}</td><td>${escapeHTML(row.amount)}</td><td>${escapeHTML(row.referenceNumber)}</td><td>${escapeHTML(row.method)}</td><td>${escapeHTML(row.status)}</td><td>${row.status === "CONFIRMED" ? `<button class="table-action" type="button" data-correct-payment="${escapeHTML(row.id)}">Correct</button> <button class="table-action danger" type="button" data-reverse-payment="${escapeHTML(row.id)}">Reverse</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No result-card payments recorded.</p>';
+}
+
+async function loadPhase5Sessions() {
+  const sessions = await api("/api/admin/result-card/sessions");
+  setSelectOptions('#result-card-payment-form [name="sessionId"]', sessions, session => session.name, "Choose session");
+}
+
+async function loadPromotionPolicy() {
+  const [policy, subjects] = await Promise.all([api("/api/admin/promotions/policy"), api("/api/admin/results/subjects")]), form = $("#promotion-policy-form"); if (!form) return;
+  form.elements.minimumAverage.value = policy.minimumAverage;
+  form.elements.subjectRequirements.value = (policy.subjectRequirements || []).map(rule => `${rule.subjectId}, ${rule.minimumScore}`).join("\n");
+  form.elements.reason.value = "";
+  const catalog = $("#promotion-subject-catalog");
+  if (catalog) catalog.textContent = subjects.length ? `Subject IDs: ${subjects.map(subject => `${subject.id} — ${subject.name}`).join("; ")}` : "No subjects are configured yet.";
+}
+
+async function loadPromotionCandidates() {
+  const periodId = $("#promotion-period-select")?.value, classId = $("#promotion-class-select")?.value;
+  if (!periodId || !classId) throw new Error("Choose a result period and class.");
+  const rows = await api(`/api/admin/promotions/candidates?resultPeriodId=${encodeURIComponent(periodId)}&classId=${encodeURIComponent(classId)}`), host = $("#promotion-candidates-list");
+  host.innerHTML = rows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Average</th><th>Eligibility</th><th>Decision</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHTML(`${row.student.firstName} ${row.student.lastName}`)}<small>${escapeHTML(row.student.studentId)}</small></td><td>${row.average == null ? "Needs review" : `${escapeHTML(row.average)}%`}</td><td>${escapeHTML(row.eligibility)}${row.missingSubjectIds?.length ? `<small>Missing approved subjects: ${escapeHTML(row.missingSubjectIds.join(", "))}</small>` : ""}</td><td>${["APPROVE", "WITHHOLD", "DEFER"].map(action => `<button class="table-action" type="button" data-enrollment="${escapeHTML(row.enrollmentId)}" data-promotion-action="${action}">${action[0]}${action.slice(1).toLowerCase()}</button>`).join(" ")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No enrolled students found for this approved result period.</p>';
 }
 
 async function initializeResultData() {
   const jobs = [];
+  const canEntry = currentUser?.role === "STAFF" && alumniCan("RESULTS_ENTRY");
   if (resultCanManage()) {
     await Promise.all([loadResultPeriods(), loadResultAssignments()]);
     await loadResultRequirements();
@@ -5703,46 +5796,188 @@ async function loadBroadsheetClasses() {
 $("#results-nav-item")?.addEventListener("click", () => {
   const tab = currentUser?.role === "STAFF" && alumniCan("RESULTS_ENTRY")
     ? "workspace"
-    : alumniCan("ACADEMICS_MANAGE") ? "dashboard" : "review";
+    : (currentUser?.role === "ADMIN" || alumniCan("ACADEMICS_MANAGE")) ? "dashboard"
+      : currentUser?.role === "STAFF" && (alumniCan("BURSARY_PAYMENTS_MANAGE") || alumniCan("RESULT_CARD_SETTINGS_MANAGE")) ? "payments" : "review";
   document.querySelector(`[data-result-tab="${tab}"]:not([hidden])`)?.click();
 });
 $("#section-results")?.addEventListener("click", event => { if (event.target.closest('[data-result-tab="dashboard"]')) loadResultPeriods().catch(error => showToast(error.message, "error")); });
 
+let formMasterAssignments = [];
+let formMasterPreviewToken = "";
+
+function selectedFormMasterAssignment() {
+  return formMasterAssignments.find(item => item.id === $("#form-master-assignment-select")?.value) || null;
+}
+
+async function loadFormMasterRoster() {
+  const assignment = selectedFormMasterAssignment();
+  if (!assignment) { setElementText("#form-master-roster", "Choose an assigned class and session."); return; }
+  const data = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/roster`);
+  setHTML("#form-master-roster", data.students.length ? `<div class="section-intro"><h3>${escapeHTML(data.class.name)} · ${escapeHTML(data.session.name)}</h3><span>${data.students.length} students</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Permanent ID</th><th>Student</th><th>Status</th></tr></thead><tbody>${data.students.map(student => `<tr><td>${escapeHTML(student.studentId)}</td><td>${escapeHTML(studentFullName(student))}</td><td>${escapeHTML(student.status)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No students are enrolled in this class and session yet.</p>');
+}
+
+async function initializeFormMasterUI() {
+  if (currentUser?.role !== "STAFF" || !alumniCan("FORM_CLASS_MANAGE")) return;
+  try {
+    formMasterAssignments = await api("/api/form-master/assignments");
+    setSelectOptions("#form-master-assignment-select", formMasterAssignments.map(item => ({ ...item, label: `${item.class.name} · ${item.session.name}` })), item => item.label, "Choose an assigned class");
+    if (!formMasterAssignments.length) setMessage("#form-master-status", "No class roster has been assigned to your staff account. Contact an administrator.", "error");
+    else await loadFormMasterRoster();
+  } catch (error) { setMessage("#form-master-status", error.message, "error"); }
+
+  $("#form-master-assignment-select")?.addEventListener("change", () => loadFormMasterRoster().catch(error => setMessage("#form-master-status", error.message, "error")));
+  $("#form-master-roster-refresh")?.addEventListener("click", () => loadFormMasterRoster().catch(error => setMessage("#form-master-status", error.message, "error")));
+  $("#form-master-individual-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const assignment = selectedFormMasterAssignment();
+    if (!assignment) return setMessage("#form-master-status", "Choose an assigned class first.", "error");
+    try {
+      const response = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/roster`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) });
+      event.currentTarget.reset();
+      setMessage("#form-master-status", response.type === "ENROLLED" ? `Added ${response.student.name} to this class roster.` : "Registration request sent for central student ID approval.", "success");
+      if (response.type === "ENROLLED") await loadFormMasterRoster();
+    } catch (error) { setMessage("#form-master-status", error.message, "error"); }
+  });
+
+  const csvForm = $("#form-master-csv-form");
+  const readCsv = async () => {
+    const file = csvForm?.elements.csvFile.files?.[0];
+    if (!file) throw new Error("Choose a CSV file first.");
+    if (file.size > 500_000) throw new Error("CSV files must be 500 KB or smaller.");
+    return { file, text: await file.text(), token: `${file.name}:${file.size}:${file.lastModified}` };
+  };
+  $("#form-master-preview-import")?.addEventListener("click", async () => {
+    const assignment = selectedFormMasterAssignment();
+    try {
+      if (!assignment) throw new Error("Choose an assigned class first.");
+      const upload = await readCsv();
+      const preview = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/preview`, { method: "POST", body: JSON.stringify({ csvText: upload.text }) });
+      formMasterPreviewToken = upload.token;
+      const summary = preview.summary;
+      setHTML("#form-master-import-preview", `<p role="status">Preview: ${summary.total} rows · ${summary.matched + summary.pendingRegistrations} ready to process · ${summary.warnings} duplicate warnings · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Permanent ID</th><th>Preview status</th><th>Details</th></tr></thead><tbody>${preview.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.matchedStudent ? `${row.matchedStudent.name} (${row.matchedStudent.studentId}) · ${row.reason}` : row.reason)}</td></tr>`).join("")}</tbody></table></div>`);
+      $("#form-master-commit-import").disabled = !preview.rows.some(row => row.status === "MATCHED" || row.status === "PENDING_REGISTRATION");
+      setMessage("#form-master-import-status", "Review every row. Duplicate warnings and invalid rows will not be imported.", "success");
+    } catch (error) { formMasterPreviewToken = ""; $("#form-master-commit-import").disabled = true; setMessage("#form-master-import-status", error.message, "error"); }
+  });
+  $("#form-master-commit-import")?.addEventListener("click", async () => {
+    const assignment = selectedFormMasterAssignment();
+    try {
+      if (!assignment) throw new Error("Choose an assigned class first.");
+      const upload = await readCsv();
+      if (!formMasterPreviewToken || upload.token !== formMasterPreviewToken) throw new Error("The CSV changed after preview. Preview the file again before importing.");
+      const result = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/import`, { method: "POST", body: JSON.stringify({ csvText: upload.text }) });
+      const { summary } = result;
+      setHTML("#form-master-import-preview", `<p>Import results: ${summary.enrolled} enrolled · ${summary.pendingRegistrations} sent for ID approval · ${summary.alreadyEnrolled} already enrolled · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Status</th><th>Details</th></tr></thead><tbody>${result.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.reason || "")}</td></tr>`).join("")}</tbody></table></div>`);
+      formMasterPreviewToken = ""; $("#form-master-commit-import").disabled = true;
+      setMessage("#form-master-import-status", "Import completed. Every submitted row has a result above.", "success");
+      await loadFormMasterRoster();
+    } catch (error) { setMessage("#form-master-import-status", error.message, "error"); }
+  });
+}
+
+async function initializeFormMasterAdminUI() {
+  if (!alumniCan("STUDENTS_MANAGE")) return;
+  try {
+    const options = await api("/api/admin/form-master/options");
+    for (const [selector, items, label] of [
+      ["#form-master-assignment-form [name=staffProfileId]", options.staff, item => `${item.fullName}${item.userId ? " · linked account" : " · no account"}`],
+      ["#form-master-assignment-form [name=classId]", options.classes, item => item.name],
+      ["#form-master-assignment-form [name=sessionId]", options.sessions, item => item.name]
+    ]) setSelectOptions(selector, items, label);
+    await loadFormMasterAdminLists();
+  } catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
+  $("#form-master-assignment-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    try { await api("/api/admin/form-master/assignments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) }); event.currentTarget.reset(); setMessage("#form-master-assignment-status", "Form Master assignment saved.", "success"); await loadFormMasterAdminLists(); }
+    catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
+  });
+  $("#refresh-pending-student-registrations")?.addEventListener("click", () => loadFormMasterAdminLists().catch(error => showToast(error.message, "error")));
+  $("#pending-student-registrations-list")?.addEventListener("submit", async event => {
+    const form = event.target.closest("[data-pending-registration]");
+    if (!form) return;
+    event.preventDefault();
+    try { await api(`/api/admin/student-registration-requests/${encodeURIComponent(form.dataset.pendingRegistration)}/approve`, { method: "POST", body: JSON.stringify({ studentId: form.elements.studentId.value.trim() }) }); setMessage("#form-master-assignment-status", "Student identity approved and enrolled.", "success"); await loadFormMasterAdminLists(); await loadStudents(); }
+    catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
+  });
+}
+
+async function loadFormMasterAdminLists() {
+  const [assignments, pending] = await Promise.all([api("/api/admin/form-master/assignments"), api("/api/admin/student-registration-requests")]);
+  setHTML("#form-master-assignment-list", assignments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Class</th><th>Session</th><th>Form Master</th></tr></thead><tbody>${assignments.map(item => `<tr><td>${escapeHTML(item.class.name)}</td><td>${escapeHTML(item.session.name)}</td><td>${escapeHTML(item.staffProfile.fullName)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No Form Master assignments yet.</p>');
+  setHTML("#pending-student-registrations-list", pending.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Requested class/session</th><th>Details</th><th>Approve permanent ID</th></tr></thead><tbody>${pending.map(item => `<tr><td>${escapeHTML([item.firstName,item.middleName,item.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(item.class.name)} · ${escapeHTML(item.session.name)}</td><td>${escapeHTML([item.dateOfBirth ? formatDate(item.dateOfBirth) : "",item.email || "",item.phone || ""].filter(Boolean).join(" · ") || "—")}</td><td><form class="form-grid" data-pending-registration="${escapeHTML(item.id)}"><label><span>Approved student ID</span><input name="studentId" maxlength="160" required></label><button class="button" type="submit">Approve and enroll</button></form></td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No student registrations are waiting for approval.</p>');
+}
+
+let centralSettingsCache;
+async function loadCentralSettings() {
+  const data = await api("/api/admin/settings"); centralSettingsCache=data; const s=data.settings;
+  const put=(section,name,value)=>{const e=document.querySelector('[data-settings-form="'+section+'"] [name="'+name+'"]');if(e)e.value=value??"";};
+  const p=s.schoolProfile;
+  for(const k of ["name","abbreviation","logoUrl","address","phone","email","motto","principalName","principalTitle"])put("schoolProfile",k,p[k]);
+  for(const k of ["navy","accent","gold"])put("schoolProfile",k,p.colours[k]);
+  document.querySelector('[data-settings-form="schoolProfile"] [name="principalPublic"]').checked=!!p.principalPublic;
+  put("academic","calendars",s.academic.calendars.map(x=>[x.sessionId,x.term,x.startsOn,x.endsOn].join(", ")).join("\n"));
+  s.assessment.caMaxima.forEach((x,i)=>put("assessment","ca"+(i+1),x));
+  put("assessment","examinationMaximum",s.assessment.examinationMaximum);put("assessment","totalMaximum",s.assessment.totalMaximum);
+  put("assessment","gradeBoundaries",s.assessment.gradeBoundaries.map(x=>x.grade+", "+x.minimum).join("\n"));
+  put("promotion","minimumAverage",s.promotion.minimumAverage);
+  put("promotion","subjectRequirements",s.promotion.subjectRequirements.map(x=>x.subjectId+", "+x.minimumScore).join("\n"));
+  document.querySelector('[data-settings-form="promotion"] [name="requireReason"]').checked=!!s.promotion.reviewSettings.requireReason;
+  document.querySelector('[data-settings-form="promotion"] [name="allowOverride"]').checked=!!s.promotion.reviewSettings.allowOverride;
+  for(const k of ["absent","exempt","incomplete","retake"])put("resultPolicies",k,s.resultPolicies[k]||"");
+  for(const k of ["price","scope","schoolAddress","receiptPrefix","receiptFooter"])put("finance",k,s.finance[k]);
+  document.querySelector('[data-settings-form="finance"] [name="paymentRequired"]').checked=!!s.finance.paymentRequired;
+  put("assessmentDomains","domains",JSON.stringify(s.assessmentDomains,null,2));
+  setElementText("#school-settings-summary","Settings revision "+data.revision+"; policies are stored as immutable versions.");
+  setHTML("#settings-session-catalog",data.sessions.map(x=>escapeHTML(x.name)+" · "+escapeHTML(x.id)+(x.isCurrent?" (current)":"")).join("<br>")||"No sessions.");
+  setHTML("#settings-subject-catalog",data.subjects.map(x=>escapeHTML(x.name)+" · "+escapeHTML(x.id)).join("<br>")||"No subjects.");
+  const audit=await api("/api/admin/settings/audit");
+  setHTML("#school-settings-audit-list",audit.length?'<div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Section</th><th>User</th><th>Reason</th><th>Previous</th><th>New</th></tr></thead><tbody>'+audit.map(x=>'<tr><td>'+escapeHTML(formatDate(x.createdAt))+'</td><td>'+escapeHTML(x.section)+'</td><td>'+escapeHTML(x.actor?.email||"")+'</td><td>'+escapeHTML(x.reason)+'</td><td><pre>'+escapeHTML(JSON.stringify(x.before))+'</pre></td><td><pre>'+escapeHTML(JSON.stringify(x.after))+'</pre></td></tr>').join("")+'</tbody></table></div>':'<p class="empty-state">No settings changes recorded.</p>');
+}
+function initializeCentralSettings() {
+  if(currentUser?.role!=="ADMIN"||!alumniCan("SYSTEM_MANAGE"))return;
+  document.querySelectorAll("[data-settings-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-settings-tab]").forEach(x=>x.classList.toggle("active",x===b));document.querySelectorAll("[data-settings-pane]").forEach(x=>x.classList.toggle("active",x.dataset.settingsPane===b.dataset.settingsTab));}));
+  $("#school-settings-refresh")?.addEventListener("click",()=>loadCentralSettings().catch(e=>setMessage("#school-settings-status",e.message,"error")));
+  document.querySelectorAll("[data-open-section=academics]").forEach(b=>b.addEventListener("click",()=>openSection("academics")));
+  document.querySelectorAll("[data-settings-form]").forEach(form=>form.addEventListener("submit",async event=>{
+    event.preventDefault();const section=form.dataset.settingsForm,f=Object.fromEntries(new FormData(form)),reason=f.reason;delete f.reason;
+    const lines=v=>v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),pairs=v=>lines(v).map(x=>x.split(/[;,]\s*/));
+    try{
+      let settings;
+      if(section==="schoolProfile"){const {navy,accent,gold,...profile}=f;settings={...profile,principalPublic:form.elements.principalPublic.checked,colours:{navy,accent,gold}};}
+      else if(section==="academic")settings={...centralSettingsCache.settings.academic,calendars:pairs(f.calendars).map(([sessionId,term,startsOn,endsOn])=>({sessionId,term:term?.toUpperCase(),startsOn,endsOn}))};
+      else if(section==="assessment")settings={caMaxima:[1,2,3,4].map(i=>Number(f["ca"+i])),examinationMaximum:Number(f.examinationMaximum),totalMaximum:Number(f.totalMaximum),gradeBoundaries:pairs(f.gradeBoundaries).map(([grade,minimum])=>({grade,minimum:Number(minimum)}))};
+      else if(section==="promotion")settings={minimumAverage:Number(f.minimumAverage),subjectRequirements:pairs(f.subjectRequirements).map(([subjectId,minimumScore])=>({subjectId,minimumScore:Number(minimumScore)})),reviewSettings:{requireReason:form.elements.requireReason.checked,allowOverride:form.elements.allowOverride.checked}};
+      else if(section==="resultPolicies")settings=Object.fromEntries(["absent","exempt","incomplete","retake"].map(k=>[k,f[k]||null]));
+      else if(section==="finance")settings={price:Number(f.price),scope:f.scope,schoolAddress:f.schoolAddress,receiptPrefix:f.receiptPrefix,receiptFooter:f.receiptFooter,paymentRequired:form.elements.paymentRequired.checked};
+      else settings=JSON.parse(f.domains||"[]");
+      await api("/api/admin/settings/"+section,{method:"PUT",body:JSON.stringify({reason,settings})});
+      setMessage(form.querySelector(".form-status"),"Settings saved and audit history recorded.","success");await loadCentralSettings();
+    }catch(error){setMessage(form.querySelector(".form-status"),error.message,"error");}
+  }));
+  $("#school-logo-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/logo",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#school-settings-status","Logo saved in a new settings version.","success");await loadCentralSettings();}catch(error){setMessage("#school-settings-status",error.message,"error");}});
+}
 async function initializeAdmin() {
 
   try {
 
     await loadCurrentUser();
 
+    initializeFormMasterUI();
+    initializeFormMasterAdminUI();
+
     initializeStaffManagement();
     initializeContentManagement();
+    initializeCentralSettings();
 
 
-    await Promise.all([
-
-      loadOverview(),
-
-      loadStudents(),
-
-      loadStudentFormOptions(),
-
-      loadAcademics(),
-
-      loadClasses(),
-
-      loadAlumni(),
-
-      loadAlumniYears(),
-
-      loadUpdateRequests(),
-
-      loadMessages(),
-
-      loadPublicSettings(),
-
-      loadOverviewStudents()
-
-    ]);
+    const initializationJobs = [loadOverview()];
+    if (alumniCan("STUDENTS_VIEW") || alumniCan("STUDENTS_MANAGE")) initializationJobs.push(loadStudents(), loadStudentFormOptions(), loadOverviewStudents());
+    if (alumniCan("ACADEMICS_VIEW") || alumniCan("ACADEMICS_MANAGE")) initializationJobs.push(loadAcademics(), loadClasses());
+    if (alumniCan("ALUMNI_VIEW") || alumniCan("ALUMNI_MANAGE")) initializationJobs.push(loadAlumni(), loadAlumniYears());
+    if (alumniCan("ALUMNI_VERIFY")) initializationJobs.push(loadUpdateRequests());
+    if (currentUser?.role === "ADMIN") initializationJobs.push(loadMessages(), loadPublicSettings());
+    if (currentUser?.role === "ADMIN" && alumniCan("SYSTEM_MANAGE")) initializationJobs.push(loadCentralSettings());
+    await Promise.all(initializationJobs);
 
     initializeResultUI();
 

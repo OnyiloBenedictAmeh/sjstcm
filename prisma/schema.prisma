@@ -29,6 +29,12 @@ enum EnrollmentStatus {
   WITHDRAWN
 }
 
+enum PendingStudentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum RequestStatus {
   PENDING
   APPROVED
@@ -100,6 +106,28 @@ enum TeachingAssignmentAuditAction {
   PRIMARY_CHANGED
 }
 
+enum ResultCardPaymentStatus {
+  CONFIRMED
+  REVERSED
+}
+
+enum ResultCardPaymentMethod {
+  CASH
+  BANK_DEPOSIT
+  OTHER
+}
+
+enum ResultCardPaymentScope {
+  PER_TERM
+  PER_SESSION
+}
+
+enum PromotionDecisionAction {
+  APPROVE
+  WITHHOLD
+  DEFER
+}
+
 model User {
   id           String   @id @default(cuid())
   email        String   @unique
@@ -113,6 +141,13 @@ model User {
   staffProfile StaffProfile?
   userPermissions UserPermission[] @relation("PermissionRecipient")
   permissionsGranted UserPermission[] @relation("PermissionGrantor")
+  resultCardPaymentsRecorded ResultCardPayment[] @relation("ResultCardPaymentRecorder")
+  resultCardPaymentAudits ResultCardPaymentAudit[] @relation("ResultCardPaymentAuditActor")
+  resultCardSettingsAudits ResultCardSettingsAudit[] @relation("ResultCardSettingsAuditActor")
+  promotionPolicyAudits PromotionPolicyAudit[] @relation("PromotionPolicyAuditActor")
+  promotionDecisions PromotionDecision[] @relation("PromotionDecisionActor")
+  centralSettingsVersions SchoolSettingsVersion[] @relation("SchoolSettingsVersionAuthor")
+  centralSettingsAudits SchoolSettingsAudit[] @relation("SchoolSettingsAuditActor")
   permissionAuditTarget PermissionAudit[] @relation("PermissionAuditTarget")
   permissionAuditActor PermissionAudit[] @relation("PermissionAuditActor")
   alumniReviews AlumniReview[] @relation("AlumniReviewReviewer")
@@ -124,6 +159,8 @@ model User {
   resultSubjectExemptions ResultSubjectExemption[]
   createdResultPeriods ResultPeriod[]
   emailVerificationTokens EmailVerificationToken[]
+  pendingStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationRequester")
+  reviewedStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationReviewer")
 }
 
 model EmailVerificationToken {
@@ -157,7 +194,10 @@ model Student {
   enrollments    Enrollment[]
   academicRecords AcademicRecord[]
   results        StudentSubjectResult[]
+  pendingRegistrations PendingStudentRegistration[] @relation("PendingRegistrationResolvedStudent")
   alumni         Alumni?
+  resultCardPayments ResultCardPayment[]
+  promotionDecisions PromotionDecision[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 }
@@ -178,6 +218,10 @@ model Class {
   resultSubmissions ResultSubmission[]
   classResultPublications ClassResultPublication[]
   resultSubjectRequirements ClassSubjectRequirement[]
+  formMasterAssignments FormMasterAssignment[]
+  pendingStudentRegistrations PendingStudentRegistration[]
+  promotionDecisionsFrom PromotionDecision[] @relation("PromotionSourceClass")
+  promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetClass")
 }
 
 model Session {
@@ -192,6 +236,11 @@ model Session {
   teachingAssignments TeachingAssignment[]
   resultSubmissions ResultSubmission[]
   resultSubjectRequirements ClassSubjectRequirement[]
+  formMasterAssignments FormMasterAssignment[]
+  pendingStudentRegistrations PendingStudentRegistration[]
+  resultCardPayments ResultCardPayment[]
+  promotionDecisionsFrom PromotionDecision[] @relation("PromotionSourceSession")
+  promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetSession")
 }
 
 model Enrollment {
@@ -207,6 +256,164 @@ model Enrollment {
   @@unique([studentId, sessionId])
   @@unique([id, studentId, classId, sessionId])
   results StudentSubjectResult[]
+  promotionDecisionsFrom PromotionDecision[] @relation("PromotionSourceEnrollment")
+  promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetEnrollment")
+}
+
+model ResultCardSettings {
+  id String @id @default("default")
+  price Decimal @default(0) @db.Decimal(10, 2)
+  scope ResultCardPaymentScope @default(PER_TERM)
+  paymentRequired Boolean @default(false)
+  schoolAddress String?
+  updatedByUserId String?
+  updatedAt DateTime @updatedAt
+}
+
+model ResultCardPayment {
+  id String @id @default(cuid())
+  studentId String
+  sessionId String
+  term AcademicTerm
+  amount Decimal @db.Decimal(10, 2)
+  method ResultCardPaymentMethod @default(CASH)
+  referenceNumber String @unique
+  paidAt DateTime
+  status ResultCardPaymentStatus @default(CONFIRMED)
+  recordedByUserId String
+  reversedAt DateTime?
+  reverseReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  recordedBy User @relation("ResultCardPaymentRecorder", fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  audits ResultCardPaymentAudit[]
+  @@index([studentId, sessionId, term, status])
+}
+
+model ResultCardPaymentAudit {
+  id String @id @default(cuid())
+  paymentId String
+  actorUserId String
+  action String
+  reason String
+  before Json?
+  after Json
+  createdAt DateTime @default(now())
+  payment ResultCardPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  actor User @relation("ResultCardPaymentAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  @@index([paymentId, createdAt])
+}
+
+model ResultCardSettingsAudit {
+  id String @id @default(cuid())
+  actorUserId String
+  reason String
+  before Json
+  after Json
+  createdAt DateTime @default(now())
+  actor User @relation("ResultCardSettingsAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  @@index([createdAt])
+}
+
+model PromotionPolicy {
+  id String @id @default("default")
+  minimumAverage Float @default(40)
+  updatedByUserId String?
+  updatedAt DateTime @updatedAt
+  subjectRequirements PromotionSubjectRequirement[]
+}
+
+model PromotionSubjectRequirement {
+  id String @id @default(cuid())
+  policyId String @default("default")
+  subjectId String
+  minimumScore Int
+  policy PromotionPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  @@unique([policyId, subjectId])
+}
+
+model PromotionPolicyAudit {
+  id String @id @default(cuid())
+  actorUserId String
+  reason String
+  before Json
+  after Json
+  createdAt DateTime @default(now())
+  actor User @relation("PromotionPolicyAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  @@index([createdAt])
+}
+
+model PromotionDecision {
+  id String @id @default(cuid())
+  studentId String
+  sourceEnrollmentId String
+  sourceClassId String
+  sourceSessionId String
+  resultPeriodId String
+  action PromotionDecisionAction
+  reason String
+  average Float?
+  eligibility String
+  targetClassId String?
+  targetSessionId String?
+  targetEnrollmentId String? @unique
+  decidedByUserId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  sourceEnrollment Enrollment @relation("PromotionSourceEnrollment", fields: [sourceEnrollmentId], references: [id], onDelete: Restrict)
+  targetEnrollment Enrollment? @relation("PromotionTargetEnrollment", fields: [targetEnrollmentId], references: [id], onDelete: Restrict)
+  sourceClass Class @relation("PromotionSourceClass", fields: [sourceClassId], references: [id], onDelete: Restrict)
+  targetClass Class? @relation("PromotionTargetClass", fields: [targetClassId], references: [id], onDelete: Restrict)
+  sourceSession Session @relation("PromotionSourceSession", fields: [sourceSessionId], references: [id], onDelete: Restrict)
+  targetSession Session? @relation("PromotionTargetSession", fields: [targetSessionId], references: [id], onDelete: Restrict)
+  decidedBy User @relation("PromotionDecisionActor", fields: [decidedByUserId], references: [id], onDelete: Restrict)
+  @@index([resultPeriodId, sourceClassId])
+  @@index([studentId, createdAt])
+}
+
+model FormMasterAssignment {
+  id             String       @id @default(cuid())
+  staffProfileId String
+  classId        String
+  sessionId      String
+  createdAt      DateTime     @default(now())
+  staffProfile   StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+  class          Class        @relation(fields: [classId], references: [id], onDelete: Restrict)
+  session        Session      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@unique([classId, sessionId])
+  @@index([staffProfileId, sessionId])
+}
+
+model PendingStudentRegistration {
+  id                 String               @id @default(cuid())
+  identityKey        String?              @unique
+  firstName          String
+  middleName         String?
+  lastName           String
+  dateOfBirth        DateTime?
+  gender             String?
+  email              String?
+  phone              String?
+  classId            String
+  sessionId          String
+  requestedByUserId  String
+  status             PendingStudentStatus @default(PENDING)
+  resolvedStudentId  String?
+  reviewedByUserId   String?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  class              Class                @relation(fields: [classId], references: [id], onDelete: Restrict)
+  session            Session              @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  requestedBy        User                 @relation("PendingRegistrationRequester", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  reviewedBy         User?                @relation("PendingRegistrationReviewer", fields: [reviewedByUserId], references: [id], onDelete: Restrict)
+  resolvedStudent    Student?             @relation("PendingRegistrationResolvedStudent", fields: [resolvedStudentId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([classId, sessionId, status])
 }
 
 model Subject {
@@ -265,6 +472,7 @@ model ResultPeriod {
   sessionId      String
   term           AcademicTerm
   createdById    String?
+  settingsVersionId String?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
   session        Session          @relation(fields: [sessionId], references: [id], onDelete: Restrict)
@@ -273,6 +481,7 @@ model ResultPeriod {
   results        StudentSubjectResult[]
   publications   ClassResultPublication[]
   exemptions     ResultSubjectExemption[]
+  settingsVersion SchoolSettingsVersion? @relation(fields: [settingsVersionId], references: [id], onDelete: Restrict)
 
   @@unique([sessionId, term])
   @@unique([id, sessionId])
@@ -313,9 +522,15 @@ model StudentSubjectResult {
   subjectId      String
   submissionId   String
   attendance     ResultAttendance @default(PRESENT)
+  ca1Score       Int?
+  ca2Score       Int?
+  ca3Score       Int?
+  ca4Score       Int?
   caScore        Int?
   examScore      Int?
   totalScore     Int?
+  grade          String?
+  position       Int?
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
   resultPeriod   ResultPeriod     @relation(fields: [resultPeriodId, sessionId], references: [id, sessionId], onDelete: Restrict)
@@ -504,6 +719,7 @@ model StaffProfile {
   user               User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
   appointments       StaffAppointment[]
   teachingAssignments TeachingAssignment[]
+  formMasterAssignments FormMasterAssignment[]
   archiveMedia       ArchiveMedia[]
   archiveItems       HistoricalArchiveItem[]
   reviews            StaffReview[]
@@ -735,6 +951,41 @@ model Setting {
   key       String   @unique
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model SchoolSettingsVersion {
+  id String @id @default(cuid())
+  revision Int @unique
+  config Json
+  createdById String
+  createdAt DateTime @default(now())
+  createdBy User @relation("SchoolSettingsVersionAuthor", fields: [createdById], references: [id], onDelete: Restrict)
+  resultPeriods ResultPeriod[]
+  currentFor SchoolSettingsCurrent? @relation("CurrentSchoolSettingsVersion")
+  audits SchoolSettingsAudit[]
+  @@index([createdAt])
+}
+
+model SchoolSettingsCurrent {
+  id String @id @default("default")
+  versionId String @unique
+  updatedAt DateTime @updatedAt
+  version SchoolSettingsVersion @relation("CurrentSchoolSettingsVersion", fields: [versionId], references: [id], onDelete: Restrict)
+}
+
+model SchoolSettingsAudit {
+  id String @id @default(cuid())
+  versionId String
+  actorUserId String
+  section String
+  reason String
+  before Json
+  after Json
+  createdAt DateTime @default(now())
+  version SchoolSettingsVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  actor User @relation("SchoolSettingsAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  @@index([section, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model HomepageBanner {

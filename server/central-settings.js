@@ -1,0 +1,141 @@
+const TERMS = ["FIRST", "SECOND", "THIRD"];
+const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+const text = value => typeof value === "string" ? value.trim() : "";
+const DEFAULT_CONFIG = {
+  schoolProfile: {
+    name: "St. Joseph's Science and Technical College",
+    abbreviation: "SJSTC",
+    logoUrl: "/assets/images/logo.png",
+    address: "Makurdi",
+    phone: "",
+    email: "",
+    motto: "",
+    principalName: "",
+    principalTitle: "",
+    principalPublic: false,
+    colours: { navy: "#082b59", accent: "#0057b8", gold: "#f7c900" }
+  },
+  academic: { supportedTerms: TERMS, calendars: [] },
+  assessment: { caMaxima: [10, 10, 10, 10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: [{ grade: "A", minimum: 70 }, { grade: "B", minimum: 60 }, { grade: "C", minimum: 50 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }] },
+  promotion: { minimumAverage: 40, subjectRequirements: [], reviewSettings: { requireReason: true, allowOverride: true } },
+  resultPolicies: { absent: null, exempt: null, incomplete: null, retake: null },
+  finance: { price: 0, scope: "PER_TERM", paymentRequired: false, schoolAddress: "", receiptPrefix: "", receiptFooter: "" },
+  assessmentDomains: []
+};
+
+export function defaultSchoolSettings() { return clone(DEFAULT_CONFIG); }
+
+export async function currentSchoolSettings(prisma, actorUserId) {
+  let current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
+  if (current) return current.version;
+  const [finance, promotion] = await Promise.all([
+    prisma.resultCardSettings.findUnique({ where: { id: "default" } }).catch(() => null),
+    prisma.promotionPolicy.findUnique({ where: { id: "default" }, include: { subjectRequirements: true } }).catch(() => null)
+  ]);
+  const config = defaultSchoolSettings();
+  if (finance) Object.assign(config.finance, { price: Number(finance.price), scope: finance.scope, paymentRequired: finance.paymentRequired, schoolAddress: finance.schoolAddress || "" });
+  if (promotion) Object.assign(config.promotion, { minimumAverage: promotion.minimumAverage, subjectRequirements: promotion.subjectRequirements.map(row => ({ subjectId: row.subjectId, minimumScore: row.minimumScore })) });
+  try {
+    await prisma.$transaction(async tx => {
+      const version = await tx.schoolSettingsVersion.create({ data: { revision: 1, config, createdById: actorUserId } });
+      await tx.schoolSettingsCurrent.create({ data: { id: "default", versionId: version.id } });
+      await tx.schoolSettingsAudit.create({ data: { versionId: version.id, actorUserId, section: "INITIAL", reason: "Initial central settings snapshot", before: {}, after: config } });
+    }, { isolationLevel: "Serializable" });
+  } catch (error) { if (error?.code !== "P2002" && error?.code !== "P2034") throw error; }
+  current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
+  return current?.version || null;
+}
+
+async function syncLegacySettings(tx, section, config, actorUserId, reason) {
+  if (section === "finance") {
+    const before = await tx.resultCardSettings.upsert({ where: { id: "default" }, create: { id: "default" }, update: {} });
+    const after = await tx.resultCardSettings.update({ where: { id: "default" }, data: { price: config.finance.price, scope: config.finance.scope, paymentRequired: config.finance.paymentRequired, schoolAddress: config.finance.schoolAddress || null, updatedByUserId: actorUserId } });
+    await tx.resultCardSettingsAudit.create({ data: { actorUserId, reason, before: clone(before), after: clone(after) } });
+  }
+  if (section === "promotion") {
+    const before = await tx.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } });
+    await tx.promotionSubjectRequirement.deleteMany({ where: { policyId: "default" } });
+    await tx.promotionPolicy.update({ where: { id: "default" }, data: { minimumAverage: config.promotion.minimumAverage, updatedByUserId: actorUserId } });
+    for (const item of config.promotion.subjectRequirements) await tx.promotionSubjectRequirement.create({ data: { policyId: "default", subjectId: item.subjectId, minimumScore: item.minimumScore } });
+    const after = await tx.promotionPolicy.findUnique({ where: { id: "default" }, include: { subjectRequirements: true } });
+    await tx.promotionPolicyAudit.create({ data: { actorUserId, reason, before: clone(before), after: clone(after) } });
+  }
+}
+
+export async function saveSettingsVersion(prisma, { actorUserId, section, reason, config }) {
+  const current = await currentSchoolSettings(prisma, actorUserId);
+  const before = current.config;
+  const version = await prisma.$transaction(async tx => {
+    const created = await tx.schoolSettingsVersion.create({ data: { revision: current.revision + 1, config, createdById: actorUserId } });
+    await tx.schoolSettingsCurrent.update({ where: { id: "default" }, data: { versionId: created.id } });
+    await tx.schoolSettingsAudit.create({ data: { versionId: created.id, actorUserId, section, reason, before: clone(before), after: clone(config) } });
+    await syncLegacySettings(tx, section, config, actorUserId, reason);
+    return created;
+  }, { isolationLevel: "Serializable" });
+  return version;
+}
+
+const validDate = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const validColor = value => /^#[0-9a-f]{6}$/i.test(value);
+const boundedText = (value, max, optional = false) => typeof value === "string" && value.trim().length <= max && (optional || Boolean(value.trim()));
+
+export async function validateSettingsSection(prisma, section, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return "Provide a settings object.";
+  if (section === "schoolProfile") {
+    const p = input;
+    for (const [key, max] of [["name", 160], ["abbreviation", 40], ["address", 300], ["phone", 80], ["email", 160], ["motto", 240], ["principalName", 160], ["principalTitle", 120]]) if (!boundedText(p[key], max, ["phone", "email", "motto", "principalName", "principalTitle"].includes(key))) return `${key} is missing or too long.`;
+    if (p.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) return "School email is invalid.";
+    if (!p.colours || !["navy", "accent", "gold"].every(key => validColor(p.colours[key]))) return "Enter six-digit hex values for navy, accent and gold colours.";
+    if (typeof p.principalPublic !== "boolean") return "Principal visibility must be enabled or disabled explicitly.";
+    if (typeof p.logoUrl !== "string" || p.logoUrl.length > 2048 || !(p.logoUrl.startsWith("/assets/images/") || p.logoUrl.startsWith("/uploads/content/") || /^https:\/\//i.test(p.logoUrl))) return "Logo must use an existing school asset, shared content upload, or HTTPS URL.";
+    return null;
+  }
+  if (section === "academic") {
+    if (!Array.isArray(input.supportedTerms) || input.supportedTerms.length !== 3 || TERMS.some(term => !input.supportedTerms.includes(term))) return "The current result system supports First, Second and Third terms.";
+    if (!Array.isArray(input.calendars) || input.calendars.length > 1000) return "Academic calendars must be a list.";
+    const sessions = await prisma.session.findMany({ select: { id: true } });
+    const sessionIds = new Set(sessions.map(row => row.id));
+    const seen = new Set();
+    for (const row of input.calendars) {
+      const key = `${row.sessionId}:${row.term}`;
+      if (!sessionIds.has(row.sessionId) || !TERMS.includes(row.term) || !validDate(row.startsOn) || !validDate(row.endsOn) || row.endsOn < row.startsOn || seen.has(key)) return "Each calendar entry needs a real session, unique term, and valid ordered dates.";
+      seen.add(key);
+    }
+    return null;
+  }
+  if (section === "assessment") {
+    const a = input;
+    if (!Array.isArray(a.caMaxima) || a.caMaxima.length !== 4 || a.caMaxima.some(value => !Number.isInteger(value) || value < 1 || value > 10)) return "The four stored CA components must each have a maximum from 1 to 10.";
+    if (!Number.isInteger(a.examinationMaximum) || a.examinationMaximum < 1 || a.examinationMaximum > 60 || a.totalMaximum !== a.caMaxima.reduce((sum, value) => sum + value, 0) + a.examinationMaximum || a.totalMaximum > 100) return "Total maximum must equal the four CA maximums plus the examination maximum, and remain within 100.";
+    if (!Array.isArray(a.gradeBoundaries) || !a.gradeBoundaries.length || a.gradeBoundaries.some(row => !boundedText(row.grade, 12) || !Number.isInteger(row.minimum) || row.minimum < 0 || row.minimum > a.totalMaximum) || new Set(a.gradeBoundaries.map(row => row.grade)).size !== a.gradeBoundaries.length || new Set(a.gradeBoundaries.map(row => row.minimum)).size !== a.gradeBoundaries.length || !a.gradeBoundaries.some(row => row.minimum === 0)) return "Grade boundaries need unique labels and minimums, including a boundary at zero.";
+    return null;
+  }
+  if (section === "promotion") {
+    if (!Number.isFinite(input.minimumAverage) || input.minimumAverage < 0 || input.minimumAverage > 100 || !Array.isArray(input.subjectRequirements) || !input.reviewSettings || typeof input.reviewSettings.requireReason !== "boolean" || typeof input.reviewSettings.allowOverride !== "boolean") return "Promotion average, subject rules and review settings are invalid.";
+    if (input.subjectRequirements.some(row => !boundedText(row.subjectId, 100) || !Number.isInteger(row.minimumScore) || row.minimumScore < 0 || row.minimumScore > 100) || new Set(input.subjectRequirements.map(row => row.subjectId)).size !== input.subjectRequirements.length) return "Subject pass rules need unique subjects and integer scores from 0 to 100.";
+    const subjects = await prisma.subject.findMany({ where: { id: { in: input.subjectRequirements.map(row => row.subjectId) } }, select: { id: true } });
+    if (subjects.length !== input.subjectRequirements.length) return "A subject pass rule refers to an unknown subject.";
+    return null;
+  }
+  if (section === "resultPolicies") {
+    const allowed = ["EXCLUDE_FROM_AVERAGE", "COUNT_AS_ZERO", "REVIEW_REQUIRED", "RETAKE_REQUIRED", "INCLUDE_IF_APPROVED"];
+    for (const key of ["absent", "exempt", "incomplete", "retake"]) if (input[key] != null && !allowed.includes(input[key])) return `Unsupported ${key} handling policy.`;
+    return null;
+  }
+  if (section === "finance") {
+    if (!Number.isFinite(input.price) || input.price < 0 || input.price > 10000000 || (input.paymentRequired && input.price <= 0) || !["PER_TERM", "PER_SESSION"].includes(input.scope) || typeof input.paymentRequired !== "boolean" || !boundedText(input.schoolAddress || "", 300, true) || !boundedText(input.receiptPrefix || "", 24, true) || !boundedText(input.receiptFooter || "", 240, true)) return "Finance settings are invalid; a payment requirement needs a price above zero.";
+    return null;
+  }
+  if (section === "assessmentDomains") {
+    if (!Array.isArray(input) || input.length > 40) return "Assessment domains must be a list of at most 40 categories.";
+    const keys = new Set();
+    for (const domain of input) {
+      if (!["AFFECTIVE", "PSYCHOMOTOR"].includes(domain.type) || !boundedText(domain.name, 100) || !Array.isArray(domain.criteria) || !domain.criteria.length || domain.criteria.length > 40 || domain.criteria.some(item => !boundedText(item, 120)) || !Array.isArray(domain.scale) || !domain.scale.length || domain.scale.length > 20 || domain.scale.some(item => !Number.isFinite(item.score) || item.score < 0 || item.score > 100 || !boundedText(item.label, 80)) || new Set(domain.scale.map(item => item.score)).size !== domain.scale.length) return "Each domain needs a name, criteria and unique scale values from 0 to 100.";
+      const key = `${domain.type}:${domain.name.toLowerCase()}`;
+      if (keys.has(key)) return "Assessment domain names must be unique within each domain type.";
+      keys.add(key);
+    }
+    return null;
+  }
+  return "Unknown settings section.";
+}

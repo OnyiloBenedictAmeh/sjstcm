@@ -22,6 +22,9 @@ import { registerAlumniRoutes } from "./alumni-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMainAdminRoutes } from "./main-admin-routes.js";
 import { registerResultRoutes } from "./result-routes.js";
+import { registerFormMasterRoutes } from "./form-master-routes.js";
+import { registerPhase5Routes } from "./phase5-routes.js";
+import { registerSchoolSettingsRoutes } from "./settings-routes.js";
 import { registerPublicDirectoryRoutes } from "./public-directory-routes.js";
 import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEmailVerificationRoutes } from "./email-verification.js";
 
@@ -531,10 +534,14 @@ const allow =
 const permissionCatalog = [
   ["STUDENTS_VIEW", "View students"],
   ["STUDENTS_MANAGE", "Manage students"],
+  ["FORM_CLASS_MANAGE", "Manage assigned class rosters"],
   ["ACADEMICS_VIEW", "View academic records"],
   ["ACADEMICS_MANAGE", "Manage academic records"],
   ["RESULTS_ENTRY", "Enter assigned class results"],
   ["RESULTS_REVIEW", "Review results"],
+  ["BURSARY_PAYMENTS_MANAGE", "Record and manage result card payments"],
+  ["RESULT_CARD_SETTINGS_MANAGE", "Configure result card payments"],
+  ["PROMOTIONS_MANAGE", "Review and manage student promotions"],
   ["ALUMNI_VIEW", "View alumni records"],
   ["ALUMNI_VERIFY", "Verify alumni submissions"],
   ["ALUMNI_MANAGE", "Manage alumni records"],
@@ -612,6 +619,9 @@ registerContentRoutes(app, prisma, auth, requirePermission, {
 });
 registerMainAdminRoutes(app, prisma, auth, requirePermission, getCurrentPermissions);
 registerResultRoutes(app, prisma, auth, allow, requirePermission);
+registerFormMasterRoutes(app, prisma, auth, allow, requirePermission);
+registerPhase5Routes(app, prisma, auth, allow, requirePermission);
+registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePermission, { imageUpload, storeUploadedImage, cleanupNewImage });
 
 
 // Private student images are delivered through this same-origin route.
@@ -678,48 +688,6 @@ app.get(
     res.json({
       ok: true
     });
-
-  }
-);
-
-
-// ============================================================
-// PUBLIC SETTINGS
-// ============================================================
-
-app.get(
-  "/api/settings/public",
-  async (_, res) => {
-
-    try {
-
-      const settings =
-        await prisma.setting.findMany();
-
-
-      res.json(
-        Object.fromEntries(
-          settings.map(
-            setting => [
-              setting.key,
-              setting.value
-            ]
-          )
-        )
-      );
-
-    } catch (error) {
-
-      console.error(
-        "PUBLIC SETTINGS ERROR:",
-        error
-      );
-
-      res.status(500).json({
-        error: "Unable to load settings."
-      });
-
-    }
 
   }
 );

@@ -1,0 +1,134 @@
+import test, { before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import { createServer } from "node:http";
+import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
+
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST" };
+let server, origin;
+const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
+const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
+const permission = key => (req, res, next) => req.user.role === "ADMIN" || (req.get("x-permissions") || "").split(",").includes(key) ? next() : res.status(403).json({ error: "Forbidden" });
+const prisma = {
+  $transaction: async callback => callback(prisma),
+  staffProfile: { findUnique: async () => ({ employmentStatus: state.staffStatus }) },
+  student: {
+    findFirst: async ({ where }) => (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null),
+    findUnique: async ({ where }) => where.userId === "student-user" ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: "JSS 1" } }] } : null
+  },
+  session: { findUnique: async ({ where }) => [state.sessionId, "session-2"].includes(where.id) ? { id: where.id, name: where.id === state.sessionId ? "2026/2027" : "2027/2028" } : null },
+  resultCardSettings: {
+    upsert: async () => ({ ...state.settings }), findUnique: async () => ({ ...state.settings }),
+    update: async ({ data }) => Object.assign(state.settings, data)
+  },
+  resultCardPayment: {
+    create: async ({ data }) => { const row = { id: `payment-${state.payments.length + 1}`, status: "CONFIRMED", ...data }; state.payments.push(row); return { ...row }; },
+    findUnique: async ({ where }) => { const row = state.payments.find(item => item.id === where.id); return row ? { ...row } : null; },
+    findFirst: async ({ where }) => state.payments.find(row => row.studentId === where.studentId && row.sessionId === where.sessionId && row.status === where.status && (!where.term || row.term === where.term)) || null,
+    findMany: async () => state.payments.map(row => ({ ...row })),
+    update: async ({ where, data }) => Object.assign(state.payments.find(row => row.id === where.id), data)
+  },
+  resultCardPaymentAudit: { create: async ({ data }) => { state.audits.push(data); return data; } },
+  resultCardSettingsAudit: { create: async ({ data }) => { state.settingsAudits.push(data); return data; } },
+  promotionPolicy: { upsert: async () => ({ id: "default", minimumAverage: 40, subjectRequirements: [] }) },
+  classSubjectRequirement: { findMany: async () => [{ subjectId: "math" }] },
+  resultSubmission: { findMany: async () => [{ results: [{ studentId: state.studentId, subjectId: "math", attendance: "PRESENT", totalScore: 70 }] }] },
+  class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? "JSS 1" : "JSS 2" }) },
+  enrollment: {
+    findUnique: async ({ where }) => { const row = state.enrollments.find(item => item.id === where.id); return row ? { ...row, student: { id: row.studentId }, class: { id: row.classId }, session: { id: row.sessionId } } : null; },
+    create: async ({ data }) => { const row = { id: `enrollment-${state.enrollments.length + 1}`, ...data }; state.enrollments.push(row); return row; },
+    update: async ({ where, data }) => Object.assign(state.enrollments.find(item => item.id === where.id), data)
+  },
+  promotionDecision: { findFirst: async () => null, create: async ({ data }) => { const row = { id: `decision-${state.decisions.length + 1}`, ...data }; state.decisions.push(row); return row; } },
+  resultPeriod: { findUnique: async () => ({ id: "period-1", sessionId: state.sessionId, term: state.term, session: { id: state.sessionId, name: "2026/2027" } }) },
+  classResultPublication: { findFirst: async () => ({ id: "pub-1" }) },
+  studentSubjectResult: { findMany: async () => [{ subject: { name: "Math" }, ca1Score: 8, ca2Score: 8, ca3Score: 8, ca4Score: 8, caScore: 32, examScore: 50, totalScore: 82, grade: "A", position: 1, attendance: "PRESENT" }] }
+};
+
+before(async () => {
+  const app = express(); app.use(express.json());
+  registerPhase5Routes(app, prisma, middlewareAuth, allow, permission);
+  server = createServer(app); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
+beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
+
+function request(path, { role = "STAFF", user = "staff-1", permissions = "BURSARY_PAYMENTS_MANAGE", method = "GET", body, headers = {} } = {}) {
+  return fetch(`${origin}${path}`, { method, headers: { ...(role ? { "x-role": role } : {}), "x-user": user, "x-permissions": permissions, ...(body ? { "content-type": "application/json" } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
+}
+
+test("promotion eligibility applies default threshold and configured subject-pass rules", () => {
+  const result = [{ subjectId: "math", attendance: "PRESENT", totalScore: 65 }, { subjectId: "eng", attendance: "PRESENT", totalScore: 55 }];
+  assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], minimumAverage: 40 }).eligibility, "ELIGIBLE");
+  assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], minimumAverage: 70 }).eligibility, "INELIGIBLE");
+  assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], subjectRequirements: [{ subjectId: "math", minimumScore: 70 }] }).eligibility, "INELIGIBLE");
+});
+
+test("missing and absent promotion results are sent for review rather than treated as a pass", () => {
+  const complete = [{ subjectId: "math", attendance: "PRESENT", totalScore: 80 }];
+  assert.equal(assessPromotion({ results: complete, requiredSubjectIds: ["math", "english"] }).eligibility, "REVIEW_REQUIRED");
+  assert.equal(assessPromotion({ results: [{ subjectId: "math", attendance: "ABSENT", totalScore: null }], requiredSubjectIds: ["math"] }).eligibility, "REVIEW_REQUIRED");
+});
+
+test("payment records require current authorized bursary staff and configured amount", async () => {
+  const body = { studentId: "ST-100", sessionId: "session-1", term: "FIRST", amount: 25, method: "CASH", referenceNumber: "R-1", paidAt: "2026-12-01" };
+  assert.equal((await request("/api/admin/result-card/payments", { role: null, method: "POST", body })).status, 401);
+  assert.equal((await request("/api/admin/result-card/payments", { method: "POST", body, permissions: "" })).status, 403);
+  state.staffStatus = "FORMER";
+  assert.equal((await request("/api/admin/result-card/payments", { method: "POST", body })).status, 403);
+  state.staffStatus = "CURRENT";
+  assert.equal((await request("/api/admin/result-card/payments", { method: "POST", body: { ...body, amount: 20 } })).status, 409);
+  assert.equal((await request("/api/admin/result-card/payments", { method: "POST", body })).status, 201);
+  assert.equal(state.payments[0].studentId, state.studentId);
+  assert.equal(state.audits[0].action, "RECORDED");
+});
+
+test("payment settings are configurable and their change is audited", async () => {
+  const response = await request("/api/admin/result-card/settings", { role: "ADMIN", permissions: "", method: "PUT", body: { price: 42.5, scope: "PER_SESSION", paymentRequired: true, schoolAddress: "Makurdi, Benue State", reason: "Fee approved by management" } });
+  assert.equal(response.status, 200);
+  assert.equal(state.settings.price, 42.5);
+  assert.equal(state.settings.scope, "PER_SESSION");
+  assert.equal(state.settingsAudits.length, 1);
+  assert.equal((await request("/api/admin/result-card/settings", { role: "ADMIN", permissions: "", method: "PUT", body: { price: 0, scope: "PER_TERM", paymentRequired: true, reason: "Invalid free required fee" } })).status, 400);
+});
+
+test("reversal requires a reason and writes an immutable audit event", async () => {
+  state.payments.push({ id: "payment-1", studentId: state.studentId, sessionId: state.sessionId, term: "FIRST", status: "CONFIRMED" });
+  assert.equal((await request("/api/admin/result-card/payments/payment-1/reverse", { method: "POST", body: { reason: "no" } })).status, 400);
+  assert.equal((await request("/api/admin/result-card/payments/payment-1/reverse", { method: "POST", body: { reason: "Receipt entered in error" } })).status, 200);
+  assert.equal(state.payments[0].status, "REVERSED");
+  assert.equal(state.audits[0].action, "REVERSED");
+});
+
+test("payment corrections are reasoned and preserve before-and-after audit snapshots", async () => {
+  state.payments.push({ id: "payment-1", studentId: state.studentId, sessionId: state.sessionId, term: "FIRST", amount: 25, referenceNumber: "OLD", status: "CONFIRMED" });
+  const response = await request("/api/admin/result-card/payments/payment-1", { method: "PATCH", body: { amount: 25, referenceNumber: "NEW", reason: "Corrected receipt entry" } });
+  assert.equal(response.status, 200);
+  assert.equal(state.payments[0].referenceNumber, "NEW");
+  assert.equal(state.audits[0].action, "CORRECTED");
+  assert.equal(state.audits[0].before.referenceNumber, "OLD");
+  assert.equal(state.audits[0].after.referenceNumber, "NEW");
+});
+
+test("official result card is identity-scoped and payment scope is enforced server-side", async () => {
+  let response = await request("/api/student/results/card?sessionId=session-1&term=FIRST&studentId=someone-else", { role: "STUDENT", user: "student-user", permissions: "" });
+  assert.equal(response.status, 402);
+  state.payments.push({ id: "payment-session", studentId: state.studentId, sessionId: state.sessionId, term: "SECOND", status: "CONFIRMED" });
+  state.settings.scope = "PER_SESSION";
+  response = await request("/api/student/results/card?sessionId=session-1&term=FIRST", { role: "STUDENT", user: "student-user", permissions: "" });
+  assert.equal(response.status, 200);
+  const card = await response.json();
+  assert.equal(card.student.studentId, "ST-100");
+  assert.equal(card.results[0].totalScore, 82);
+});
+
+test("manual promotion approval preserves the old enrollment and creates a new session enrollment", async () => {
+  const response = await request("/api/admin/promotions/decisions", { role: "ADMIN", permissions: "", method: "POST", body: { enrollmentId: "enrollment-source", resultPeriodId: "period-1", action: "APPROVE", reason: "Academic review approved", targetClassId: "class-2", targetSessionId: "session-2" } });
+  assert.equal(response.status, 201);
+  assert.equal(state.enrollments.length, 2);
+  assert.equal(state.enrollments[0].status, "PROMOTED");
+  assert.equal(state.enrollments[1].studentId, state.studentId);
+  assert.equal(state.enrollments[1].sessionId, "session-2");
+  assert.equal(state.decisions[0].action, "APPROVE");
+});

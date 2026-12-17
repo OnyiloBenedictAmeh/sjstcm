@@ -19,20 +19,38 @@ function validScore(value, max) {
   return value == null || (Number.isInteger(value) && value >= 0 && value <= max);
 }
 
-function validateEntry(entry) {
+const CA_COMPONENTS = ["ca1Score", "ca2Score", "ca3Score", "ca4Score"];
+const DEFAULT_GRADES = [{ grade: "A", minimum: 70 }, { grade: "B", minimum: 60 }, { grade: "C", minimum: 50 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
+const gradeFor = (score, boundaries = DEFAULT_GRADES) => score == null ? null : [...boundaries].sort((a,b) => b.minimum-a.minimum).find(row => score >= row.minimum)?.grade ?? null;
+const hasCompleteCA = result => CA_COMPONENTS.every(key => result[key] != null) || result.caScore != null;
+const hasCompleteScore = result => result.examScore != null && hasCompleteCA(result);
+
+function validateEntry(entry, policy = { caMaxima: [10,10,10,10], examinationMaximum: 60, totalMaximum: 100 }) {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "Each result entry must be an object.";
   if (!idValue(entry.enrollmentId)) return "Each result entry must identify an enrollment.";
   if (!ATTENDANCE.has(entry.attendance ?? "PRESENT")) return "Attendance must be PRESENT or ABSENT.";
   const attendance = entry.attendance ?? "PRESENT";
-  if (!validScore(entry.caScore, 40)) return "CA score must be an integer from 0 to 40.";
-  if (!validScore(entry.examScore, 60)) return "Examination score must be an integer from 0 to 60.";
-  if (attendance === "ABSENT" && (entry.caScore != null || entry.examScore != null)) return "Absent students cannot have scores.";
+  const hasComponents = CA_COMPONENTS.some(key => Object.hasOwn(entry, key));
+  if (hasComponents) {
+    if (entry.caScore != null) return "CA subtotal is calculated from CA1 to CA4 and cannot be supplied.";
+    for (const [index,key] of CA_COMPONENTS.entries()) if (!validScore(entry[key], policy.caMaxima[index])) return key.replace("Score", "").toUpperCase()+" must be an integer from 0 to "+policy.caMaxima[index]+".";
+  } else if (!validScore(entry.caScore, 40)) return "CA score must be an integer from 0 to 40.";
+  if (!validScore(entry.examScore, policy.examinationMaximum)) return "Examination score must be an integer from 0 to "+policy.examinationMaximum+".";
+  if (attendance === "ABSENT" && ([...CA_COMPONENTS, "caScore", "examScore"].some(key => entry[key] != null))) return "Absent students cannot have scores.";
   return null;
 }
 
+async function periodAssessmentPolicy(prisma, period) {
+  if (period?.settingsVersionId && prisma.schoolSettingsVersion) {
+    const version = await prisma.schoolSettingsVersion.findUnique({ where: { id: period.settingsVersionId }, select: { config: true } });
+    if (version?.config?.assessment) return version.config.assessment;
+  }
+  return { caMaxima: [10,10,10,10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: DEFAULT_GRADES };
+}
+
 async function staffAssignment(prisma, userId, assignmentId) {
-  const profile = await prisma.staffProfile.findUnique({ where: { userId }, select: { id: true } });
-  if (!profile) return null;
+  const profile = await prisma.staffProfile.findUnique({ where: { userId }, select: { id: true, employmentStatus: true } });
+  if (!profile || profile.employmentStatus !== "CURRENT") return null;
   return prisma.teachingAssignment.findFirst({
     where: { id: assignmentId, staffProfileId: profile.id, isPrimary: true },
     include: { class: true, subject: true, session: true }
@@ -62,6 +80,7 @@ async function getOrCreateSubmission(tx, assignment, period) {
 
 export function registerResultRoutes(app, prisma, auth, allow, requirePermission) {
   const admin = [auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE")];
+  const teacherResultEntry = [auth, allow("STAFF"), requirePermission("RESULTS_ENTRY")];
 
   app.get("/api/admin/results/subjects", ...admin, async (_req, res) => {
     try { return res.json(await prisma.subject.findMany({ orderBy: { name: "asc" } })); }
@@ -187,7 +206,10 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
   app.post("/api/admin/results/periods", ...admin, async (req, res) => {
     const sessionId = idValue(req.body?.sessionId), term = req.body?.term;
     if (!sessionId || !TERMS.has(term)) return bad(res, "A valid session and FIRST, SECOND, or THIRD term are required.");
-    try { return res.status(201).json(await prisma.resultPeriod.create({ data: { sessionId, term, createdById: req.user.sub } })); }
+    try {
+      const current = prisma.schoolSettingsCurrent ? await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, select: { versionId: true } }) : null;
+      return res.status(201).json(await prisma.resultPeriod.create({ data: { sessionId, term, createdById: req.user.sub, ...(current?.versionId ? { settingsVersionId: current.versionId } : {}) } }));
+    }
     catch (error) { return fail(res, error, "RESULT PERIOD CREATE ERROR"); }
   });
 
@@ -218,15 +240,15 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     } catch (error) { return fail(res, error, "RESULT EXEMPTION CREATE ERROR"); }
   });
 
-  app.get("/api/teacher/results/assignments", auth, allow("STAFF"), async (req, res) => {
+  app.get("/api/teacher/results/assignments", ...teacherResultEntry, async (req, res) => {
     try {
-      const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true } });
-      if (!profile) return bad(res, "A staff profile is required.", 403);
+      const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } });
+      if (!profile || profile.employmentStatus !== "CURRENT") return bad(res, "A current staff profile is required for result entry.", 403);
       return res.json(await prisma.teachingAssignment.findMany({ where: { staffProfileId: profile.id, isPrimary: true }, include: { class: true, subject: true, session: true }, orderBy: [{ session: { name: "desc" } }, { class: { name: "asc" } }, { subject: { name: "asc" } }] }));
     } catch (error) { return fail(res, error, "TEACHER ASSIGNMENT LIST ERROR"); }
   });
 
-  app.get("/api/teacher/results/periods", auth, allow("STAFF"), requirePermission("RESULTS_ENTRY"), async (req, res) => {
+  app.get("/api/teacher/results/periods", ...teacherResultEntry, async (req, res) => {
     try {
       const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } });
       if (!profile || profile.employmentStatus !== "CURRENT") return bad(res, "A current staff profile is required for result entry.", 403);
@@ -250,7 +272,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     } catch (error) { return fail(res, error, "TEACHER RESULT PERIOD LIST ERROR"); }
   });
 
-  app.get("/api/teacher/results/assignments/:assignmentId/periods/:periodId/roster", auth, allow("STAFF"), async (req, res) => {
+  app.get("/api/teacher/results/assignments/:assignmentId/periods/:periodId/roster", ...teacherResultEntry, async (req, res) => {
     try {
       const [assignment, period] = await Promise.all([
         staffAssignment(prisma, req.user.sub, req.params.assignmentId),
@@ -265,15 +287,14 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] })
       ]);
       const rows = submission ? await prisma.studentSubjectResult.findMany({ where: { submissionId: submission.id } }) : [];
-      return res.json({ assignment, period, submission, roster: enrollments.map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
+      const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
+      return res.json({ assignment, period, submission, assessmentPolicy, roster: enrollments.map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
     } catch (error) { return fail(res, error, "TEACHER RESULT ROSTER ERROR"); }
   });
 
-  app.put("/api/teacher/results/assignments/:assignmentId/periods/:periodId/draft", auth, allow("STAFF"), async (req, res) => {
+  app.put("/api/teacher/results/assignments/:assignmentId/periods/:periodId/draft", ...teacherResultEntry, async (req, res) => {
     const entries = req.body?.entries;
     if (!Array.isArray(entries) || entries.length > 1000) return bad(res, "Entries must be a list of at most 1000 results.");
-    const validationError = entries.map(validateEntry).find(Boolean);
-    if (validationError) return bad(res, validationError);
     const enrollmentIds = entries.map(entry => entry.enrollmentId);
     if (new Set(enrollmentIds).size !== enrollmentIds.length) return bad(res, "An enrollment may appear only once in a submission.");
     try {
@@ -281,6 +302,9 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (!assignment) return bad(res, "Primary teaching assignment not found.", 403);
       const period = await prisma.resultPeriod.findUnique({ where: { id: req.params.periodId } });
       if (!period || period.sessionId !== assignment.sessionId) return bad(res, "Result period not found for this assignment.", 404);
+      const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
+      const validationError = entries.map(entry => validateEntry(entry, assessmentPolicy)).find(Boolean);
+      if (validationError) return bad(res, validationError);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
       if (publication) return bad(res, "This class term has already been published.", 409);
       const enrollments = await prisma.enrollment.findMany({ where: { id: { in: enrollmentIds }, classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true } });
@@ -294,13 +318,18 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
           const existing = await tx.studentSubjectResult.findUnique({ where: { resultPeriodId_studentId_subjectId: { resultPeriodId: period.id, studentId: enrollment.studentId, subjectId: assignment.subjectId } } });
           if (existing && existing.submissionId !== current.id) throw Object.assign(new Error("Duplicate student result."), { code: "P2002" });
           const attendance = entry.attendance ?? "PRESENT";
-          const caScore = attendance === "ABSENT" ? null : entry.caScore ?? null;
+          const componentScores = Object.fromEntries(CA_COMPONENTS.map(key => [key, attendance === "ABSENT" ? null : entry[key] ?? null]));
+          const allComponentsPresent = CA_COMPONENTS.every(key => componentScores[key] != null);
+          const componentMode = CA_COMPONENTS.some(key => Object.hasOwn(entry, key));
+          const legacyAggregate = attendance !== "ABSENT" && componentMode && !allComponentsPresent && existing ? existing.caScore : null;
+          const caScore = attendance === "ABSENT" ? null : componentMode ? allComponentsPresent ? CA_COMPONENTS.reduce((sum, key) => sum + componentScores[key], 0) : legacyAggregate : entry.caScore ?? null;
           const examScore = attendance === "ABSENT" ? null : entry.examScore ?? null;
           const totalScore = caScore != null && examScore != null ? caScore + examScore : null;
+          const calculated = { ...componentScores, caScore, examScore, totalScore, grade: gradeFor(totalScore, assessmentPolicy.gradeBoundaries) };
           await tx.studentSubjectResult.upsert({
             where: { resultPeriodId_studentId_subjectId: { resultPeriodId: period.id, studentId: enrollment.studentId, subjectId: assignment.subjectId } },
-            create: { resultPeriodId: period.id, studentId: enrollment.studentId, enrollmentId: enrollment.id, classId: assignment.classId, sessionId: assignment.sessionId, subjectId: assignment.subjectId, submissionId: current.id, attendance, caScore, examScore, totalScore },
-            update: { enrollmentId: enrollment.id, submissionId: current.id, attendance, caScore, examScore, totalScore }
+            create: { resultPeriodId: period.id, studentId: enrollment.studentId, enrollmentId: enrollment.id, classId: assignment.classId, sessionId: assignment.sessionId, subjectId: assignment.subjectId, submissionId: current.id, attendance, ...calculated },
+            update: { enrollmentId: enrollment.id, submissionId: current.id, attendance, ...calculated }
           });
         }
         return tx.resultSubmission.update({ where: { id: current.id }, data: { status: "DRAFT" } });
@@ -310,7 +339,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     } catch (error) { return fail(res, error, "RESULT DRAFT SAVE ERROR"); }
   });
 
-  app.post("/api/teacher/results/assignments/:assignmentId/periods/:periodId/submit", auth, allow("STAFF"), async (req, res) => {
+  app.post("/api/teacher/results/assignments/:assignmentId/periods/:periodId/submit", ...teacherResultEntry, async (req, res) => {
     try {
       const assignment = await staffAssignment(prisma, req.user.sub, req.params.assignmentId);
       if (!assignment) return bad(res, "Primary teaching assignment not found.", 403);
@@ -326,7 +355,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         const byEnrollment = new Map(rows.map(row => [row.enrollmentId, row]));
         const incomplete = enrollments.filter(enrollment => {
           const row = byEnrollment.get(enrollment.id);
-          return !row || (row.attendance === "PRESENT" && (row.caScore == null || row.examScore == null));
+          return !row || (row.attendance === "PRESENT" && !hasCompleteScore(row));
         });
         if (incomplete.length) return { incomplete: incomplete.map(row => row.id) };
         const updated = await tx.resultSubmission.update({ where: { id: submission.id }, data: { status: "SUBMITTED" } });
@@ -371,12 +400,28 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
           const byEnrollment = new Map(rows.map(row => [row.enrollmentId, row]));
           const incomplete = enrollments.some(enrollment => {
             const row = byEnrollment.get(enrollment.id);
-            return !row || (row.attendance === "PRESENT" && (row.caScore == null || row.examScore == null));
+            return !row || (row.attendance === "PRESENT" && !hasCompleteScore(row));
           });
           if (incomplete) return { incomplete: true };
         }
         const updated = await tx.resultSubmission.update({ where: { id: submission.id }, data: { status: action } });
         await tx.resultReview.create({ data: { submissionId: submission.id, actorId: req.user.sub, action, reason: reason || null } });
+        if (action === "APPROVED") {
+          const approved = await tx.resultSubmission.findMany({ where: { resultPeriodId: submission.resultPeriodId, classId: submission.classId, subjectId: submission.subjectId, status: "APPROVED" } });
+          const approvedIds = new Set(approved.map(item => item.id));
+          const results = await tx.studentSubjectResult.findMany({ where: { resultPeriodId: submission.resultPeriodId, classId: submission.classId, subjectId: submission.subjectId } });
+          const ranked = results.filter(row => approvedIds.has(row.submissionId) && row.attendance === "PRESENT" && row.totalScore != null).sort((a, b) => b.totalScore - a.totalScore);
+          let previousScore = null, previousPosition = 0;
+          for (let index = 0; index < ranked.length; index++) {
+            const row = ranked[index];
+            const position = row.totalScore === previousScore ? previousPosition : index + 1;
+            previousScore = row.totalScore;
+            previousPosition = position;
+            await tx.studentSubjectResult.update({ where: { id: row.id }, data: { position } });
+          }
+          const rankedIds = new Set(ranked.map(row => row.id));
+          for (const row of results) if (!rankedIds.has(row.id) && row.position != null) await tx.studentSubjectResult.update({ where: { id: row.id }, data: { position: null } });
+        }
         return { submission: updated };
       });
       if (!reviewed) return bad(res, "Submission not found.", 404);
@@ -429,25 +474,37 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
   });
 
   app.get("/api/student/results", auth, allow("STUDENT"), async (req, res) => {
+    const requestedTerm = typeof req.query.term === "string" ? req.query.term.trim().toUpperCase() : "";
+    const requestedSessionId = typeof req.query.sessionId === "string" ? req.query.sessionId.trim() : "";
+    if (requestedTerm && !TERMS.has(requestedTerm)) return bad(res, "Term must be First, Second or Third.");
     try {
       const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true } });
       if (!student) return bad(res, "Student profile not found.", 404);
       const results = await prisma.studentSubjectResult.findMany({
         where: { studentId: student.id, resultPeriod: { publications: { some: {} } } },
-        include: { subject: { select: { id: true, name: true, code: true } }, resultPeriod: { include: { session: { select: { name: true } }, publications: true } }, enrollment: { include: { class: { select: { id: true, name: true } } } } },
+        include: { subject: { select: { id: true, name: true, code: true } }, resultPeriod: { include: { session: { select: { id: true, name: true } }, publications: true } }, enrollment: { include: { class: { select: { id: true, name: true } } } } },
         orderBy: [{ resultPeriod: { session: { name: "desc" } } }, { subject: { name: "asc" } }]
       });
       return res.json(results
         .filter(result => result.resultPeriod.publications.some(publication => publication.classId === result.enrollment.classId))
+        .filter(result => !requestedSessionId || result.resultPeriod.sessionId === requestedSessionId)
+        .filter(result => !requestedTerm || result.resultPeriod.term === requestedTerm)
         .map(result => ({
           term: result.resultPeriod.term,
+          sessionId: result.resultPeriod.session.id,
           session: result.resultPeriod.session.name,
           class: result.enrollment.class,
           subject: result.subject,
           attendance: result.attendance,
+          ca1Score: result.ca1Score,
+          ca2Score: result.ca2Score,
+          ca3Score: result.ca3Score,
+          ca4Score: result.ca4Score,
           caScore: result.caScore,
           examScore: result.examScore,
-          totalScore: result.totalScore
+          totalScore: result.totalScore,
+          grade: result.grade,
+          position: result.position
         })));
     } catch (error) { return fail(res, error, "STUDENT RESULT LIST ERROR"); }
   });
