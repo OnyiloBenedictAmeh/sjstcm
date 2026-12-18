@@ -5694,7 +5694,7 @@ function refreshTeacherPeriodOptions() {
   }
   select.disabled = !periods.some(period => !period.closedAssignmentIds?.includes(assignmentId));
   const status = $("#teacher-result-status");
-  if (!periods.length) setElementText("#teacher-result-status", "There are no result periods for this assignment's academic session.");
+  if (!periods.length) setElementText("#teacher-result-status", currentUser?.role === "ADMIN" ? "No result period exists for this assignment's session. Go to Results → Dashboard and create the needed term period." : "No result period exists for this assignment's session. Ask an Admin to create the needed term period.");
   else if (periods.every(period => period.closedAssignmentIds?.includes(assignmentId))) setElementText("#teacher-result-status", "All listed periods for this assignment are published and closed.");
   else if (status?.textContent.includes("no valid assignment")) setElementText("#teacher-result-status", "Choose a period to open the roster.");
 }
