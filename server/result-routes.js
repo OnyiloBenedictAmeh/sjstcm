@@ -54,7 +54,7 @@ async function periodAssessmentPolicy(prisma, period) {
 async function staffAssignment(prisma, userId, assignmentId, isAdmin = false) {
   if (isAdmin) {
     return prisma.teachingAssignment.findFirst({
-      where: { id: assignmentId, isPrimary: true },
+      where: { id: assignmentId },
       include: { class: true, subject: true, session: true }
     });
   }
@@ -175,7 +175,10 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         return created;
       });
       return res.status(201).json(assignment);
-    } catch (error) { return fail(res, error, "TEACHING ASSIGNMENT CREATE ERROR"); }
+    } catch (error) {
+      if (error?.code === "P2002") return bad(res, "This teaching assignment already exists. Reuse it from the assignment list; if it is supporting, use Make primary when it should be the result-entry assignment.", 409);
+      return fail(res, error, "TEACHING ASSIGNMENT CREATE ERROR");
+    }
   });
 
   app.get("/api/admin/results/assignments", ...admin, async (req, res) => {
@@ -219,7 +222,10 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       const current = prisma.schoolSettingsCurrent ? await currentSchoolSettings(prisma, req.user.sub) : null;
       return res.status(201).json(await prisma.resultPeriod.create({ data: { sessionId, term, createdById: req.user.sub, ...(current?.id ? { settingsVersionId: current.id } : {}) } }));
     }
-    catch (error) { return fail(res, error, "RESULT PERIOD CREATE ERROR"); }
+    catch (error) {
+      if (error?.code === "P2002") return bad(res, "A result period already exists for this session and term. Select the existing period in the teacher workspace.", 409);
+      return fail(res, error, "RESULT PERIOD CREATE ERROR");
+    }
   });
 
   app.get("/api/admin/results/periods", ...admin, async (_req, res) => {

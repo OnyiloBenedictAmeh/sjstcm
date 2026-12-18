@@ -5613,7 +5613,7 @@ async function loadResultAssignments() {
   setSelectOptions('#result-assignment-form [name="staffProfileId"]', profiles, item => item.fullName);
   const host = $("#result-assignment-list");
   if (host) host.innerHTML = assignments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Class</th><th>Subject</th><th>Session</th><th>Teacher</th><th>Result-entry teacher</th><th></th></tr></thead><tbody>${assignments.map(a => `<tr><td>${escapeHTML(a.class?.name)}</td><td>${escapeHTML(a.subject?.name)}</td><td>${escapeHTML(a.session?.name)}</td><td>${escapeHTML(a.staffProfile?.fullName)}</td><td><span class="result-status ${a.isPrimary ? "approved" : "draft"}">${a.isPrimary ? "Primary" : "Supporting"}</span></td><td>${a.isPrimary ? "" : `<button class="button secondary" data-primary-assignment="${escapeHTML(a.id)}" type="button">Make primary</button>`}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No teaching assignments found.</p>';
-  if (currentUser?.role === "ADMIN") setSelectOptions("#teacher-assignment-select", assignments.filter(a => a.isPrimary && a.subject?.isActive), a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment");
+  if (currentUser?.role === "ADMIN") setSelectOptions("#teacher-assignment-select", assignments.filter(a => a.subject?.isActive).sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary)), a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name} · ${a.isPrimary ? "Primary" : "Supporting"}`, "Choose assignment");
 }
 
 function renderTeacherRoster(data) {
@@ -5662,7 +5662,7 @@ function teacherEntries() {
 
 async function openTeacherRoster() {
   const assignmentId = $("#teacher-assignment-select")?.value, periodId = $("#teacher-period-select")?.value;
-  if (!assignmentId) throw new Error("No primary teaching assignment is selected. Choose an available assignment or ask an Admin to create one.");
+  if (!assignmentId) throw new Error(currentUser?.role === "ADMIN" ? "No teaching assignment is available. Create an assignment in Results → Teaching assignments." : "No primary teaching assignment is selected. Ask an Admin to assign your class and subject.");
   if (!periodId) throw new Error("No result period is selected for this assignment. Create a result period for its academic session, then try again.");
   const period = resultState.teacherPeriods.find(item => item.id === periodId);
   if (!period?.assignmentIds?.includes(assignmentId)) throw new Error("This period has no valid primary assignment for the selected class and subject.");
@@ -5872,15 +5872,15 @@ async function initializeResultData() {
     await loadResultRequirements();
   }
   if (canEntry && currentUser?.role === "ADMIN") {
-    const assignments = resultState.assignments.filter(a => a.isPrimary && a.subject?.isActive);
+    const assignments = resultState.assignments.filter(a => a.subject?.isActive).sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
     resultState.teacherPeriods = resultState.periods.map(period => ({
       ...period,
       assignmentIds: assignments.filter(assignment => assignment.sessionId === period.sessionId).map(assignment => assignment.id),
       closedAssignmentIds: []
     }));
-    setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment");
+    setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name} · ${a.isPrimary ? "Primary" : "Supporting"}`, "Choose assignment");
     refreshTeacherPeriodOptions();
-    if (!assignments.length) setMessage("#teacher-result-status", "No current primary teaching assignments are available for result entry.", "error");
+    if (!assignments.length) setMessage("#teacher-result-status", "No teaching assignments with active subjects are available. Add one in Results → Teaching assignments.", "error");
     else if (!resultState.teacherPeriods.some(period => period.assignmentIds.length)) setMessage("#teacher-result-status", "No result periods exist for the sessions in these assignments. Create a period in Results → Dashboard.", "error");
   } else if (canEntry) jobs.push(Promise.all([api("/api/teacher/results/assignments"), api("/api/teacher/results/periods")]).then(([assignments, periods]) => { resultState.assignments = assignments; resultState.teacherPeriods = periods; setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment"); refreshTeacherPeriodOptions(); if (!assignments.length) setMessage("#teacher-result-status", "No current primary teaching assignments are available for result entry.", "error"); else if (!periods.length) setMessage("#teacher-result-status", "No result periods exist for the sessions in these assignments. Contact an Admin to create one.", "error"); }));
   if (resultCanReview()) jobs.push(loadResultReview(), loadPublicationControls());

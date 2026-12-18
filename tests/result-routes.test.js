@@ -259,7 +259,7 @@ test("Admin can enter results for a current primary teaching assignment", async 
   const periods = await call("/api/teacher/results/periods", "admin");
   assert.equal(periods.status, 200);
   assert.deepEqual((await json(periods))[0].assignmentIds, [primary.id]);
-  assert.equal((await call(`/api/teacher/results/assignments/${supporting.id}/periods/${period.id}/roster`, "admin")).status, 403);
+  assert.equal((await call(`/api/teacher/results/assignments/${supporting.id}/periods/${period.id}/roster`, "admin")).status, 200);
 
   const roster = await call(`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/roster`, "admin");
   assert.equal(roster.status, 200);
