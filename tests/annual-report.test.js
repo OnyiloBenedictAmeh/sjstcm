@@ -102,3 +102,19 @@ test("Admin publication creates a high entropy reference and live-site QR URL", 
   assert.match(publication.qrSvg, /<svg /);
   assert.equal(publication.publicationStatus, "PUBLISHED");
 });
+
+test("annual calculations stay unavailable until all three terms are published", async t => {
+  const prisma = {
+    student: { findUnique: async () => ({ id: "student-1", studentId: "ST-100001", enrollments: [{ classId: "class-1", class: { name: "JSS 1" } }] }) },
+    resultPeriod: { findMany: async () => ["FIRST", "SECOND"].map((term, index) => ({ id: `period-${index + 1}`, term, publications: [{ classId: "class-1" }] })) }
+  };
+  const app = express(); app.use(express.json());
+  const auth = (req, _res, next) => { req.user = { sub: "admin-1", role: "ADMIN" }; next(); };
+  const pass = (_req, _res, next) => next();
+  registerAnnualReportRoutes(app, prisma, auth, () => pass, () => pass);
+  const server = createServer(app); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/admin/annual-reports/publish`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ studentId: "ST-100001", sessionId: "session-1" }) });
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /all three term results/i);
+});

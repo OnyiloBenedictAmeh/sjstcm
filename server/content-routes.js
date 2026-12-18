@@ -1,4 +1,5 @@
 import { registerHomepageBannerRoutes } from "./homepage-banner-routes.js";
+import { SCHOOL_DEPARTMENTS, isSchoolDepartment } from "./school-departments.js";
 
 const CONTENT_TYPES = {
   news: { model: "news", permission: "CONTENT_MANAGE" },
@@ -265,11 +266,12 @@ export function registerContentRoutes(app, prisma, auth, requirePermission, uplo
   app.put("/api/admin/events/:id", ...guards("events"), upload, eventValidation, saveEvent(true));
   app.delete("/api/admin/events/:id", ...guards("events"), async (req, res) => { try { const old = await prisma.event.findUnique({ where: { id: req.params.id } }); if (!old) return res.status(404).json({ error: "Event not found." }); await prisma.event.delete({ where: { id: old.id } }); await removeOwnedImage(old.imageUrl); return res.json({ ok: true }); } catch (e) { return routeError(res, e, "ADMIN EVENT DELETE ERROR"); } });
 
-  app.get("/api/admin/departments", ...guards("departments"), async (req, res) => { try { const q = clean(req.query.q); return res.json(await prisma.department.findMany({ where: q ? { OR: ["name", "description", "head"].map(key => ({ [key]: { contains: q, mode: "insensitive" } })) } : {}, orderBy: { name: "asc" } })); } catch (e) { return routeError(res, e, "ADMIN DEPARTMENT LIST ERROR"); } });
-  app.get("/api/admin/departments/:id", ...guards("departments"), async (req, res) => { try { const item = await prisma.department.findUnique({ where: { id: req.params.id } }); return item ? res.json(item) : res.status(404).json({ error: "Department not found." }); } catch (e) { return routeError(res, e, "ADMIN DEPARTMENT GET ERROR"); } });
+  app.get("/api/admin/departments", ...guards("departments"), async (req, res) => { try { const q = clean(req.query.q); const where = { name: { in: SCHOOL_DEPARTMENTS } }; if (q) where.AND = [{ OR: ["name", "description", "head"].map(key => ({ [key]: { contains: q, mode: "insensitive" } })) }]; return res.json(await prisma.department.findMany({ where, orderBy: { name: "asc" } })); } catch (e) { return routeError(res, e, "ADMIN DEPARTMENT LIST ERROR"); } });
+  app.get("/api/admin/departments/:id", ...guards("departments"), async (req, res) => { try { const item = await prisma.department.findUnique({ where: { id: req.params.id } }); return item && isSchoolDepartment(item.name) ? res.json(item) : res.status(404).json({ error: "Department not found." }); } catch (e) { return routeError(res, e, "ADMIN DEPARTMENT GET ERROR"); } });
   const saveDepartment = update => async (req, res) => {
     const name = clean(req.body.name), description = clean(req.body.description), head = clean(req.body.head);
     if (!name || name.length > 120) return fail(res, "Department name is required and must be at most 120 characters.");
+    if (!isSchoolDepartment(name)) return fail(res, "Choose one of the current school departments.");
     if (description.length > 2000 || head.length > 120) return fail(res, "Description or department head exceeds the allowed length.");
     const imageUrl = clean(req.body.imageUrl);
     if (!validImageUrl(imageUrl)) { await releaseUnpersistedFile(req); return fail(res, "Image URL must be an HTTP(S) URL or an owned content upload."); }
@@ -277,6 +279,7 @@ export function registerContentRoutes(app, prisma, auth, requirePermission, uplo
     try {
       const existing = update ? await prisma.department.findUnique({ where: { id: req.params.id } }) : null;
       if (update && !existing) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Department not found." }); }
+      if (update && !isSchoolDepartment(existing.name)) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Department not found." }); }
       uploadedAsset = await fileUrl(req);
       const data = { name, description: description || null, head: head || null, imageUrl: uploadedAsset?.photoUrl || imageUrl || existing?.imageUrl || null };
       const item = update ? await prisma.department.update({ where: { id: existing.id }, data }) : await prisma.department.create({ data });

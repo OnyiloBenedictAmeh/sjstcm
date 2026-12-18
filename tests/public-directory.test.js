@@ -10,13 +10,14 @@ const events = [
   { id: "event-1", title: "Science Fair", startsAt: new Date("2030-02-01T10:00:00Z"), endsAt: new Date("2030-02-01T13:00:00Z"), imageUrl: "https://cdn.example.test/fair.jpg" }
 ];
 const departments = [
-  { id: "dept-1", name: "Technical Studies", description: "Practical learning", head: null, imageUrl: "https://cdn.example.test/technical.jpg" },
-  { id: "dept-2", name: "Science", description: null, head: "A. Teacher", imageUrl: null }
+  { id: "dept-1", name: "Fashion Design Department", description: "Department information", head: null, imageUrl: "https://cdn.example.test/fashion.jpg" },
+  { id: "dept-2", name: "Building Department", description: null, head: "A. Teacher", imageUrl: null },
+  { id: "dept-old", name: "Arts & Humanities", description: "Retired directory category", head: null, imageUrl: null }
 ];
 let server, origin;
 const prisma = {
   event: { findMany: async ({ orderBy }) => [...events].sort((a, b) => (a.startsAt - b.startsAt) * (orderBy.startsAt === "desc" ? -1 : 1)) },
-  department: { findMany: async ({ orderBy }) => [...departments].sort((a, b) => a.name.localeCompare(b.name)), findFirst: async () => null }
+  department: { findMany: async ({ where, orderBy }) => departments.filter(row => !where?.name?.in || where.name.in.includes(row.name)).sort((a, b) => a.name.localeCompare(b.name)), findFirst: async () => null }
 };
 
 before(async () => {
@@ -35,12 +36,13 @@ test("public Events API returns Admin-created event records ordered by start tim
   assert.equal("isPublished" in rows[0], false, "the existing Event model publishes records immediately");
 });
 
-test("public Departments API includes image URLs and retains the no-image record", async () => {
+test("public Departments API lists only current school departments and retains the no-image record", async () => {
   const response = await fetch(origin + "/api/departments");
   assert.equal(response.status, 200);
   const rows = await response.json();
-  assert.deepEqual(rows.map(row => row.name), ["Science", "Technical Studies"]);
-  assert.equal(rows.find(row => row.id === "dept-1").imageUrl, "https://cdn.example.test/technical.jpg");
+  assert.deepEqual(rows.map(row => row.name), ["Building Department", "Computer Department", "Electrical Department", "Fashion Design Department", "Motor Department", "Welding Department"]);
+  assert.equal(rows.some(row => row.name === "Arts & Humanities"), false);
+  assert.equal(rows.find(row => row.id === "dept-1").imageUrl, "https://cdn.example.test/fashion.jpg");
   assert.equal(rows.find(row => row.id === "dept-2").imageUrl, null);
 });
 
@@ -63,5 +65,5 @@ test("public rendering covers event loading, empty and error states, department 
   assert.match(home, /id="home-departments"/);
   assert.match(home, /id="events-list"/);
   assert.match(home, /id="news-list"/);
-  assert.match(home, /results released by the school/);
+  assert.match(home, /results published by the school/);
 });

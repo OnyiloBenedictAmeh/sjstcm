@@ -19,6 +19,7 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
       const periods = await prisma.resultPeriod.findMany({ where: { sessionId, term: { in: TERMS } }, include: { session: true, settingsVersion: { select: { config: true } }, publications: { where: { classId: enrollment.classId } } } });
       const publishedPeriods = periods.filter(period => period.publications?.length);
       if (!publishedPeriods.length) return fail(res, "No results have been published for this student.", 409);
+      if (publishedPeriods.length !== TERMS.length) return fail(res, "Annual calculations are unavailable until all three term results are published.", 409);
       const resultRows = await prisma.studentSubjectResult.findMany({ where: { studentId: student.id, sessionId, classId: enrollment.classId, resultPeriodId: { in: publishedPeriods.map(row => row.id) }, submission: { status: "APPROVED" } }, include: { subject: { select: { id: true, name: true } }, submission: { select: { status: true } }, resultPeriod: { select: { term: true } } } });
       const subjectMap = new Map(resultRows.map(row => [row.subjectId, row.subject]));
       const terms = resultRows.map(row => ({ ...row, term: row.resultPeriod.term, published: true, approved: row.submission.status === "APPROVED", subject: row.subject.name }));

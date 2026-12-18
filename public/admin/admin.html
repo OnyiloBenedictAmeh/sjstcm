@@ -676,19 +676,13 @@
         </section>
 
         <section class="admin-section" id="section-report-sheet" hidden>
-          <div class="section-intro"><div><span class="eyebrow">PRINT DESIGN</span><h2>Report-Sheet Designer</h2><p>Design the official A4 report sheet. Saved layouts are versioned with Central School Settings and selected from the result period snapshot.</p></div><button class="button secondary" id="report-sheet-reset" type="button">Restore SJSTCM default</button></div>
+          <div class="section-intro"><div><span class="eyebrow">PRINT DESIGN</span><h2>Annual Report Sheet Designer</h2><p>Set the page, choose which supported report details to show, then check the sample before saving. Saved layouts remain versioned with School Settings.</p></div><button class="button secondary" id="report-sheet-reset" type="button">Restore school default</button></div>
           <div id="report-sheet-status" class="form-status" role="status" aria-live="polite"></div>
           <form id="report-sheet-form" class="admin-form">
-            <div class="form-grid"><label><span>Paper layout</span><select name="pageLayout"><option value="A4_PORTRAIT">A4 portrait</option><option value="A4_LANDSCAPE">A4 landscape</option></select></label><label><span>Report heading</span><input name="heading" maxlength="120" required></label></div>
-            <h3>Sections and order</h3><div id="report-sheet-sections" class="report-designer-list"></div>
-            <h3>Fields and labels</h3><p class="muted">Fields without corresponding data are omitted from the official card.</p><div id="report-sheet-fields" class="report-designer-list"></div>
-            <h3>Subject table columns</h3><div id="report-sheet-columns" class="report-designer-list"></div>
-            <label><span>Additional fields (JSON; unsupported data keys are omitted)</span><textarea name="customFields" rows="5" placeholder='[{"id":"guardianNote","label":"Guardian note","section":"comments","visible":true,"order":1}]'></textarea></label>
-            <label><span>Footer text</span><textarea name="footerText" rows="2" maxlength="500"></textarea></label>
-            <label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label>
-            <div class="form-actions"><button class="button secondary" id="report-sheet-preview-button" type="button">Preview layout</button><button class="button" type="submit">Save report-sheet layout</button></div>
+            <section class="report-designer-group" aria-labelledby="designer-layout-title"><h3 id="designer-layout-title">1. School &amp; Layout</h3><p>Choose paper direction and the heading printed at the top of the report. School name and logo come from School Settings.</p><div class="form-grid"><label><span>Paper orientation</span><select name="pageLayout"><option value="A4_PORTRAIT">Portrait · taller page</option><option value="A4_LANDSCAPE">Landscape · wider tables</option></select><small>Choose landscape if the subject table needs more width.</small></label><label><span>Report title</span><input name="heading" maxlength="120" required><small>This title appears below the school name.</small></label></div><label><span>Footer note</span><textarea name="footerText" rows="2" maxlength="500"></textarea><small>Optional text printed at the bottom of the report.</small></label></section>
+            <section class="report-designer-group" aria-labelledby="designer-content-title"><h3 id="designer-content-title">2. Report Content</h3><p>Turn supported sections and details on or off, edit their printed labels, and set display order. <strong>Calculated</strong> values come from approved published results. <strong>School record</strong> values need a saved school or student record.</p><h4>Sections</h4><div id="report-sheet-sections" class="report-designer-list"></div><h4>Report details</h4><div id="report-sheet-fields" class="report-designer-list"></div><h4>Subject table columns</h4><p class="help-text">Column order affects the term result table. Annual average and grade are calculated after all required terms are published.</p><div id="report-sheet-columns" class="report-designer-list"></div><p class="notice report-data-note"><strong>Availability:</strong> scores, annual averages, grades and positions need approved published term results. Attendance, ratings, comments, photographs and signatures appear only when the related school record exists. No missing values are filled in.</p></section>
+            <section class="report-designer-group" aria-labelledby="designer-preview-title"><h3 id="designer-preview-title">3. Preview &amp; Printing</h3><p>The preview uses fictional sample values and is clearly marked. It never loads or changes a student's report.</p><div class="form-actions"><button class="button secondary" id="report-sheet-preview-button" type="button">Refresh sample preview</button><button class="button secondary" id="report-sheet-print-preview" type="button">Print sample</button><button class="button" type="submit">Save report layout</button></div><label><span>Reason for this layout change</span><input name="reason" minlength="4" maxlength="1000" required><small>Saved settings create a version and audit entry.</small></label><article class="panel report-designer-preview-panel"><div class="panel-header"><h4>Fictional sample report</h4><span class="muted">SAMPLE DATA · NOT A STUDENT RECORD</span></div><div id="report-sheet-preview" aria-live="polite"></div></article></section>
           </form>
-          <article class="panel report-designer-preview-panel"><div class="panel-header"><h3>Sample preview</h3><span class="muted">Preview values are illustrative</span></div><div id="report-sheet-preview" aria-live="polite"></div></article>
         </section>
 
         <section class="admin-section" id="section-settings" hidden>
@@ -1260,8 +1254,15 @@
               <input type="hidden" name="id">
               <div class="form-grid">
                 <label>
-                  <span>Department name</span>
-                  <input name="name" required maxlength="120" />
+                  <span>Department</span>
+                  <select name="name" required>
+                    <option value="Building Department">Building Department</option>
+                    <option value="Computer Department">Computer Department</option>
+                    <option value="Electrical Department">Electrical Department</option>
+                    <option value="Fashion Design Department">Fashion Design Department</option>
+                    <option value="Motor Department">Motor Department</option>
+                    <option value="Welding Department">Welding Department</option>
+                  </select>
                 </label>
                 <label>
                   <span>Department head <small>(optional)</small></span>

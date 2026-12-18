@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { SCHOOL_DEPARTMENTS } from "../server/school-departments.js";
 
 const prisma = new PrismaClient();
 
@@ -83,21 +84,10 @@ async function main() {
   // =========================================
   // DEPARTMENTS
   // =========================================
-  const departments = [
-    ["Sciences", "Science and laboratory-based subjects."],
-    [
-      "Arts & Humanities",
-      "Languages, literature, history and creative subjects."
-    ],
-    [
-      "Commercial",
-      "Business, accounting and entrepreneurship."
-    ],
-    [
-      "Technology",
-      "Computer studies, ICT and technology subjects."
-    ]
-  ];
+  const departments = SCHOOL_DEPARTMENTS.map(name => [
+    name,
+    "Department information is maintained by the school."
+  ]);
 
   for (const [name, description] of departments) {
     await prisma.department.upsert({
