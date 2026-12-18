@@ -30,11 +30,34 @@ test("Results navigation retains permission gates and has responsive shared cont
   assert.match(css, /@media \(max-width: 600px\)/);
 });
 
+test("Central School Settings navigation is Admin and SYSTEM_MANAGE gated", () => {
+  assert.match(html, /data-section="settings" id="school-settings-nav-item"[^>]*hidden/);
+  assert.match(html, /id="section-settings" hidden/);
+  assert.match(js, /sectionInfo[\s\S]*settings:\s*\{\s*title: "School Settings"\s*\}/);
+  assert.match(js, /section === "settings" && \(currentUser\?\.role !== "ADMIN" \|\| !alumniCan\("SYSTEM_MANAGE"\)\)/);
+  for (const section of ["schoolProfile","academic","assessment","promotion","resultPolicies","finance","assessmentDomains"]) assert.match(html, new RegExp('data-settings-form="' + section + '"'));
+  assert.match(css, /\.school-settings-pane\s*\{\s*display:\s*none/);
+  assert.match(css, /\.school-settings-pane\.active\s*\{\s*display:\s*block/);
+});
+
+test("Report-Sheet Designer is permission-gated and exposes layout, field ordering, preview and default controls",()=>{
+  assert.match(html,/data-section="report-sheet" id="report-sheet-nav-item"[^>]*hidden/);
+  assert.match(html,/id="section-report-sheet" hidden/);
+  assert.match(html,/id="report-sheet-form"/);assert.match(html,/id="report-sheet-preview"/);
+  assert.match(html,/id="report-sheet-reset"/);assert.match(html,/name="pageLayout"/);
+  assert.match(js,/section === "report-sheet" && \(currentUser\?\.role !== "ADMIN" \|\| !alumniCan\("SYSTEM_MANAGE"\)\)/);
+  assert.match(js,/api\("\/api\/admin\/settings\/reportSheet"/);
+  assert.match(css,/\.report-sheet-preview/);
+});
+
 test("Phase 5 payment and promotion tools are visible only to their authorized Admin or staff groups", () => {
   assert.match(html, /data-result-tab="payments"/);
   assert.match(html, /data-result-tab="promotions"/);
   assert.match(html, /id="result-card-settings-form"/);
   assert.match(html, /id="result-card-payment-form"/);
+  assert.match(html, /id="admin-result-card-form"/);
+  assert.match(js, /api\(`\/api\/admin\/results\/card\?/);
+  assert.match(js, /currentUser\?\.role !== "ADMIN"/);
   assert.match(html, /id="promotion-policy-form"/);
   assert.match(js, /alumniCan\("BURSARY_PAYMENTS_MANAGE"\)/);
   assert.match(js, /alumniCan\("RESULT_CARD_SETTINGS_MANAGE"\)/);

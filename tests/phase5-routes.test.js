@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createServer } from "node:http";
 import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
+import { defaultSchoolSettings } from "../server/central-settings.js";
 
-const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST" };
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST" };
 let server, origin;
 const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
 const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
@@ -13,7 +14,7 @@ const prisma = {
   $transaction: async callback => callback(prisma),
   staffProfile: { findUnique: async () => ({ employmentStatus: state.staffStatus }) },
   student: {
-    findFirst: async ({ where }) => (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null),
+    findFirst: async ({ where }) => (where.OR ? (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null) : where.studentId === state.studentCode ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: "JSS 1" } }] } : null),
     findUnique: async ({ where }) => where.userId === "student-user" ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: "JSS 1" } }] } : null
   },
   session: { findUnique: async ({ where }) => [state.sessionId, "session-2"].includes(where.id) ? { id: where.id, name: where.id === state.sessionId ? "2026/2027" : "2027/2028" } : null },
@@ -21,6 +22,9 @@ const prisma = {
     upsert: async () => ({ ...state.settings }), findUnique: async () => ({ ...state.settings }),
     update: async ({ data }) => Object.assign(state.settings, data)
   },
+  schoolSettingsCurrent: { findUnique: async () => ({ id: "default", versionId: "central-"+state.revision, version: { id: "central-"+state.revision, revision: state.revision, config: structuredClone(state.central) } }), update: async ({data}) => { state.revision++; return data; } },
+  schoolSettingsVersion: { create: async ({data}) => { state.central=structuredClone(data.config); return { id: "central-"+(state.revision+1), revision: state.revision+1, ...data }; }, findUnique: async () => state.snapshotConfig ? { config: structuredClone(state.snapshotConfig) } : null },
+  schoolSettingsAudit: { create: async () => ({}) },
   resultCardPayment: {
     create: async ({ data }) => { const row = { id: `payment-${state.payments.length + 1}`, status: "CONFIRMED", ...data }; state.payments.push(row); return { ...row }; },
     findUnique: async ({ where }) => { const row = state.payments.find(item => item.id === where.id); return row ? { ...row } : null; },
@@ -30,8 +34,11 @@ const prisma = {
   },
   resultCardPaymentAudit: { create: async ({ data }) => { state.audits.push(data); return data; } },
   resultCardSettingsAudit: { create: async ({ data }) => { state.settingsAudits.push(data); return data; } },
-  promotionPolicy: { upsert: async () => ({ id: "default", minimumAverage: 40, subjectRequirements: [] }) },
+  promotionPolicy: { upsert: async () => ({ id: "default", minimumAverage: 40, subjectRequirements: [] }), update: async ({data}) => ({id:"default",...data}), findUnique: async () => ({id:"default",minimumAverage:state.central.promotion.minimumAverage,subjectRequirements:state.central.promotion.subjectRequirements}) },
+  promotionSubjectRequirement: { deleteMany: async () => ({count:0}), create: async ({data}) => data },
+  promotionPolicyAudit: { create: async ({data}) => data },
   classSubjectRequirement: { findMany: async () => [{ subjectId: "math" }] },
+  subject: { findMany: async ({where}) => [{id:"math"}].filter(row => !where?.id?.in || where.id.in.includes(row.id)) },
   resultSubmission: { findMany: async () => [{ results: [{ studentId: state.studentId, subjectId: "math", attendance: "PRESENT", totalScore: 70 }] }] },
   class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? "JSS 1" : "JSS 2" }) },
   enrollment: {
@@ -40,9 +47,10 @@ const prisma = {
     update: async ({ where, data }) => Object.assign(state.enrollments.find(item => item.id === where.id), data)
   },
   promotionDecision: { findFirst: async () => null, create: async ({ data }) => { const row = { id: `decision-${state.decisions.length + 1}`, ...data }; state.decisions.push(row); return row; } },
-  resultPeriod: { findUnique: async () => ({ id: "period-1", sessionId: state.sessionId, term: state.term, session: { id: state.sessionId, name: "2026/2027" } }) },
+  resultPeriod: { findUnique: async () => ({ id: "period-1", sessionId: state.sessionId, term: state.term, settingsVersionId: state.periodVersionId, session: { id: state.sessionId, name: "2026/2027" } }) },
   classResultPublication: { findFirst: async () => ({ id: "pub-1" }) },
   studentSubjectResult: { findMany: async () => [{ subject: { name: "Math" }, ca1Score: 8, ca2Score: 8, ca3Score: 8, ca4Score: 8, caScore: 32, examScore: 50, totalScore: 82, grade: "A", position: 1, attendance: "PRESENT" }] }
+  ,resultSubjectExemption: { findMany: async () => [] }
 };
 
 before(async () => {
@@ -52,15 +60,17 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
-beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
+beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
 
 function request(path, { role = "STAFF", user = "staff-1", permissions = "BURSARY_PAYMENTS_MANAGE", method = "GET", body, headers = {} } = {}) {
   return fetch(`${origin}${path}`, { method, headers: { ...(role ? { "x-role": role } : {}), "x-user": user, "x-permissions": permissions, ...(body ? { "content-type": "application/json" } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
 }
 
-test("promotion eligibility applies default threshold and configured subject-pass rules", () => {
+test("promotion eligibility uses the handbook default of 45% and configured subject-pass rules", () => {
   const result = [{ subjectId: "math", attendance: "PRESENT", totalScore: 65 }, { subjectId: "eng", attendance: "PRESENT", totalScore: 55 }];
-  assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], minimumAverage: 40 }).eligibility, "ELIGIBLE");
+  assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"] }).eligibility, "ELIGIBLE");
+  assert.equal(assessPromotion({ results: [{ subjectId: "math", attendance: "PRESENT", totalScore: 44 }], requiredSubjectIds: ["math"] }).eligibility, "INELIGIBLE");
+  assert.equal(assessPromotion({ results: [{ subjectId: "math", attendance: "PRESENT", totalScore: 45 }], requiredSubjectIds: ["math"] }).eligibility, "ELIGIBLE");
   assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], minimumAverage: 70 }).eligibility, "INELIGIBLE");
   assert.equal(assessPromotion({ results: result, requiredSubjectIds: ["math", "eng"], subjectRequirements: [{ subjectId: "math", minimumScore: 70 }] }).eligibility, "INELIGIBLE");
 });
@@ -82,15 +92,27 @@ test("payment records require current authorized bursary staff and configured am
   assert.equal((await request("/api/admin/result-card/payments", { method: "POST", body })).status, 201);
   assert.equal(state.payments[0].studentId, state.studentId);
   assert.equal(state.audits[0].action, "RECORDED");
+  assert.equal(state.payments[0].status, "CONFIRMED");
+  assert.equal(state.payments[0].recordedByUserId, "staff-1");
+  assert.equal(state.audits[0].actorUserId, "staff-1");
 });
 
 test("payment settings are configurable and their change is audited", async () => {
+  assert.equal((await request("/api/admin/result-card/settings", { role: "STAFF", permissions: "RESULT_CARD_SETTINGS_MANAGE", method: "PUT", body: { price: 42, scope: "PER_TERM", paymentRequired: false, reason: "Change price" } })).status, 403, "staff cannot edit central settings");
   const response = await request("/api/admin/result-card/settings", { role: "ADMIN", permissions: "", method: "PUT", body: { price: 42.5, scope: "PER_SESSION", paymentRequired: true, schoolAddress: "Makurdi, Benue State", reason: "Fee approved by management" } });
   assert.equal(response.status, 200);
   assert.equal(state.settings.price, 42.5);
   assert.equal(state.settings.scope, "PER_SESSION");
   assert.equal(state.settingsAudits.length, 1);
   assert.equal((await request("/api/admin/result-card/settings", { role: "ADMIN", permissions: "", method: "PUT", body: { price: 0, scope: "PER_TERM", paymentRequired: true, reason: "Invalid free required fee" } })).status, 400);
+});
+
+test("promotion settings save centrally, synchronize legacy policy tables, and retain an audit", async () => {
+  const response = await request("/api/admin/promotions/policy", { role: "ADMIN", permissions: "", method: "PUT", body: { minimumAverage: 65, subjectRequirements: [{subjectId:"math",minimumScore:55}], reason: "Policy approved by school board" } });
+  assert.equal(response.status, 200);
+  assert.equal(state.central.promotion.minimumAverage, 65);
+  assert.deepEqual(state.central.promotion.subjectRequirements, [{subjectId:"math",minimumScore:55}]);
+  assert.equal(state.revision, 2);
 });
 
 test("reversal requires a reason and writes an immutable audit event", async () => {
@@ -121,6 +143,38 @@ test("official result card is identity-scoped and payment scope is enforced serv
   const card = await response.json();
   assert.equal(card.student.studentId, "ST-100");
   assert.equal(card.results[0].totalScore, 82);
+});
+
+test("official card uses its result-period template snapshot without bypassing payment authorization",async()=>{
+  const config=defaultSchoolSettings();config.finance={...config.finance,price:25,scope:"PER_SESSION",paymentRequired:true,schoolAddress:"Snapshot address"};config.reportSheet.heading="HISTORICAL TEMPLATE";config.reportSheet.pageLayout="A4_LANDSCAPE";
+  state.periodVersionId="policy-v1";state.snapshotConfig=config;
+  let response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
+  assert.equal(response.status,402,"unpaid students cannot access official print payload");
+  state.payments.push({id:"payment-session",studentId:state.studentId,sessionId:state.sessionId,term:"SECOND",status:"CONFIRMED"});
+  response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
+  assert.equal(response.status,200);const payload=await response.json();
+  assert.equal(payload.template.heading,"HISTORICAL TEMPLATE");assert.equal(payload.template.pageLayout,"A4_LANDSCAPE");assert.equal(payload.assessment.caMaxima[0],10);
+});
+
+test("Admin cash recording retains actor and audit, and reprinting does not create another payment", async () => {
+  const paymentBody = { studentId: "ST-100", sessionId: "session-1", term: "FIRST", amount: 25, method: "CASH", referenceNumber: "ADMIN-CASH-1", paidAt: "2026-12-01" };
+  const recorded = await request("/api/admin/result-card/payments", { role: "ADMIN", user: "admin-7", permissions: "", method: "POST", body: paymentBody });
+  assert.equal(recorded.status, 201);
+  assert.equal(state.payments.length, 1);
+  assert.equal(state.payments[0].status, "CONFIRMED");
+  assert.equal(state.payments[0].recordedByUserId, "admin-7");
+  assert.equal(state.audits[0].actorUserId, "admin-7");
+  assert.match(state.audits[0].reason, /Admin/);
+  const url = "/api/admin/results/card?studentId=ST-100&sessionId=session-1&term=FIRST";
+  assert.equal((await request(url, { role: "STUDENT", user: "student-user", permissions: "" })).status, 403);
+  assert.equal((await request(url, { role: "ADMIN", user: "admin-7", permissions: "" })).status, 200);
+  assert.equal((await request(url, { role: "ADMIN", user: "admin-7", permissions: "" })).status, 200);
+  assert.equal(state.payments.length, 1, "GET reprints must not create payment records");
+});
+
+test("Admin individual printing is blocked until a confirmed payment exists", async () => {
+  const url = "/api/admin/results/card?studentId=ST-100&sessionId=session-1&term=FIRST";
+  assert.equal((await request(url, { role: "ADMIN", permissions: "" })).status, 402);
 });
 
 test("manual promotion approval preserves the old enrollment and creates a new session enrollment", async () => {

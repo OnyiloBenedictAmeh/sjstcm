@@ -319,6 +319,8 @@ async function loadCurrentUser() {
   if ($("#section-form-master")) $("#section-form-master").hidden = !canFormMaster;
   if ($("#school-settings-nav-item")) $("#school-settings-nav-item").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
   if ($("#section-settings")) $("#section-settings").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
+  if ($("#report-sheet-nav-item")) $("#report-sheet-nav-item").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
+  if ($("#section-report-sheet")) $("#section-report-sheet").hidden = currentUser.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE");
   if ($("#form-master-assignment-admin")) $("#form-master-assignment-admin").hidden = !canStudentsManage;
   if ($("#pending-student-registrations-admin")) $("#pending-student-registrations-admin").hidden = !canStudentsManage;
   const resultNav = $("#results-nav-item");
@@ -514,6 +516,10 @@ const sectionInfo = {
 
   settings: {
     title: "School Settings"
+  },
+
+  "report-sheet": {
+    title: "Report-Sheet Designer"
   }
 
 };
@@ -523,6 +529,7 @@ function openSection(section) {
 
   if (!sectionInfo[section]) return;
   if (section === "settings" && (currentUser?.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE"))) { showLockedDoor(); return; }
+  if (section === "report-sheet" && (currentUser?.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE"))) { showLockedDoor(); return; }
 
   if (section === "students" && !alumniCan("STUDENTS_VIEW") && !alumniCan("STUDENTS_MANAGE")) {
     showLockedDoor();
@@ -5697,10 +5704,12 @@ function initializeResultUI() {
     if (tab === "review") loadResultReview().then(loadPublicationControls).catch(error => showToast(error.message, "error"));
   }));
   const sessions = window.adminSessions || [], classes = window.adminClasses || [];
-  if ($("#result-card-settings-form")) $("#result-card-settings-form").hidden = !canSettings;
+  if ($("#result-card-settings-form")) $("#result-card-settings-form").hidden = currentUser?.role !== "ADMIN";
+  if ($("#result-card-settings-admin-only")) $("#result-card-settings-admin-only").hidden = currentUser?.role === "ADMIN";
   if ($("#result-card-payment-form")) $("#result-card-payment-form").hidden = !canPayments;
+  if ($("#admin-result-card-form")) $("#admin-result-card-form").hidden = currentUser?.role !== "ADMIN";
   if ($("#result-card-payments-list")) $("#result-card-payments-list").parentElement.hidden = !canPayments;
-  for (const selector of ['#result-card-payment-form [name="sessionId"]']) setSelectOptions(selector, sessions, item => item.name, "Choose session");
+  for (const selector of ['#result-card-payment-form [name="sessionId"]', '#admin-result-card-form [name="sessionId"]']) setSelectOptions(selector, sessions, item => item.name, "Choose session");
   setSelectOptions("#promotion-target-session", sessions, item => item.name, "Choose destination session");
   setSelectOptions("#promotion-target-class", classes, item => item.name, "Choose destination class");
   setSelectOptions("#promotion-class-select", classes, item => item.name, "Choose class");
@@ -5727,6 +5736,27 @@ function initializeResultUI() {
   $("#result-publication-controls")?.addEventListener("click", async event => { if (!event.target.closest("#publish-class-results")) return; const periodId = $("#publish-period-select")?.value, classId = $("#publish-class-select")?.value; if (!periodId || !classId) { setMessage("#publish-status", "Choose a period and class.", "error"); return; } try { await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/publish`, { method: "POST", body: "{}" }); setMessage("#publish-status", "Class results published.", "success"); } catch (error) { setMessage("#publish-status", error.message, "error"); } });
   $("#result-card-settings-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; const fields = Object.fromEntries(new FormData(form)); fields.paymentRequired = form.elements.paymentRequired.checked; try { await api("/api/admin/result-card/settings", { method: "PUT", body: JSON.stringify(fields) }); setMessage("#result-card-settings-status", "Payment settings saved.", "success"); await loadPhase5Data(); } catch (error) { setMessage("#result-card-settings-status", error.message, "error"); } });
   $("#result-card-payment-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; try { await api("/api/admin/result-card/payments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }); setMessage("#result-card-payment-status", "Payment recorded and receipt reference saved.", "success"); form.reset(); await loadPhase5Payments(); } catch (error) { setMessage("#result-card-payment-status", error.message, "error"); } });
+  $("#admin-result-card-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (currentUser?.role !== "ADMIN") return;
+    const form = event.currentTarget, status = $("#admin-result-card-status"), popup = window.open("", "_blank");
+    if (!popup) { status.textContent = "Allow pop-ups to view and print the result."; return; }
+    try {
+      const query = new URLSearchParams(Object.fromEntries(new FormData(form)));
+      const payload = await api(`/api/admin/results/card?${query}`);
+      const doc = popup.document; doc.open(); doc.write("<!doctype html>"); doc.close(); doc.title = "Official student result card";
+      const landscape = payload.template?.pageLayout === "A4_LANDSCAPE"; const style = doc.createElement("style"); style.textContent = `@page{size:A4 ${landscape ? "landscape" : "portrait"};margin:12mm}body{font:12px Arial,sans-serif;color:#15243a}header{text-align:center;border-bottom:2px solid #142c4f;padding:8px}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #8290a1;padding:6px;text-align:left}th{background:#e9eef5}`; doc.head.append(style);
+      const heading = doc.createElement("h1"); heading.textContent = payload.template?.heading || "Official Result Card";
+      const school = doc.createElement("header"); const schoolName = doc.createElement("h2"); schoolName.textContent = payload.school.name; school.append(schoolName); const address = doc.createElement("p"); address.textContent = payload.school.address; school.append(address); doc.body.append(school, heading);
+      const identity = doc.createElement("p"); identity.textContent = `${[payload.student.firstName,payload.student.middleName,payload.student.lastName].filter(Boolean).join(" ")} · ${payload.student.studentId} · ${payload.class.name} · ${payload.session.name} · ${payload.term}`; doc.body.append(identity);
+      const defaults = [["subject","Subject"],["ca1Score","CA1"],["ca2Score","CA2"],["ca3Score","CA3"],["ca4Score","CA4"],["caScore","CA subtotal"],["examScore","Examination"],["totalScore","Total"],["grade","Grade"],["position","Position"]];
+      const labels = (payload.template?.columns?.length ? payload.template.columns.filter(column => column.visible).sort((a,b)=>a.order-b.order).map(column => [column.id,column.label]) : defaults);
+      const table = doc.createElement("table"), head = doc.createElement("tr"), body = doc.createElement("tbody");
+      labels.forEach(([,label])=>{const cell=doc.createElement("th");cell.textContent=label;head.append(cell);}); table.append(head,body);
+      for (const result of payload.results || []) { const row=doc.createElement("tr"); labels.forEach(([key])=>{const cell=doc.createElement("td");cell.textContent=result[key]==null?"—":String(result[key]);row.append(cell);});body.append(row); }
+      doc.body.append(table); popup.focus(); popup.print(); status.textContent = "Published result loaded; use the print dialog to print or save it.";
+    } catch (error) { popup.close(); status.textContent = error.message || "Unable to load the official result."; }
+  });
   $("#result-card-payments-refresh")?.addEventListener("click", () => loadPhase5Payments().catch(error => setMessage("#result-card-payment-status", error.message, "error")));
   $("#result-card-payments-list")?.addEventListener("click", async event => { const reverse = event.target.closest("[data-reverse-payment]"), correct = event.target.closest("[data-correct-payment]"); if (correct) { const amount = window.prompt("Correct amount (must equal the configured result-card price):"); if (amount == null) return; const referenceNumber = window.prompt("Correct receipt/reference number:"); if (referenceNumber == null) return; const reason = window.prompt("Reason for correcting this payment:"); if (!reason || reason.trim().length < 4) return showToast("A correction reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(correct.dataset.correctPayment)}`, { method: "PATCH", body: JSON.stringify({ amount: Number(amount), referenceNumber, reason }) }); await loadPhase5Payments(); showToast("Payment corrected and audited."); } catch (error) { showToast(error.message, "error"); } return; } if (!reverse) return; const reason = window.prompt("Enter the reason for reversing this payment:"); if (!reason || reason.trim().length < 4) return showToast("A reversal reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(reverse.dataset.reversePayment)}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }); await loadPhase5Payments(); showToast("Payment reversed and audited."); } catch (error) { showToast(error.message, "error"); } });
   $("#promotion-policy-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget, lines = form.elements.subjectRequirements.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean); const subjectRequirements = lines.map(line => { const [subjectId, minimumScore] = line.split(",").map(value => value.trim()); return { subjectId, minimumScore: Number(minimumScore) }; }); if (subjectRequirements.some(rule => !rule.subjectId || !Number.isFinite(rule.minimumScore))) return setMessage("#promotion-policy-status", "Use one subject ID and minimum score separated by a comma on each line.", "error"); try { await api("/api/admin/promotions/policy", { method: "PUT", body: JSON.stringify({ minimumAverage: Number(form.elements.minimumAverage.value), subjectRequirements, reason: form.elements.reason.value }) }); setMessage("#promotion-policy-status", "Promotion policy saved and audited.", "success"); } catch (error) { setMessage("#promotion-policy-status", error.message, "error"); } });
@@ -5757,6 +5787,7 @@ async function loadPhase5Payments() {
 async function loadPhase5Sessions() {
   const sessions = await api("/api/admin/result-card/sessions");
   setSelectOptions('#result-card-payment-form [name="sessionId"]', sessions, session => session.name, "Choose session");
+  setSelectOptions('#admin-result-card-form [name="sessionId"]', sessions, session => session.name, "Choose session");
 }
 
 async function loadPromotionPolicy() {
@@ -5951,11 +5982,49 @@ function initializeCentralSettings() {
       else if(section==="finance")settings={price:Number(f.price),scope:f.scope,schoolAddress:f.schoolAddress,receiptPrefix:f.receiptPrefix,receiptFooter:f.receiptFooter,paymentRequired:form.elements.paymentRequired.checked};
       else settings=JSON.parse(f.domains||"[]");
       await api("/api/admin/settings/"+section,{method:"PUT",body:JSON.stringify({reason,settings})});
-      setMessage(form.querySelector(".form-status"),"Settings saved and audit history recorded.","success");await loadCentralSettings();
-    }catch(error){setMessage(form.querySelector(".form-status"),error.message,"error");}
+      const status=form.querySelector(".form-status");if(status){status.textContent="Settings saved and audit history recorded.";status.className="form-status success";}await loadCentralSettings();
+    }catch(error){const status=form.querySelector(".form-status");if(status){status.textContent=error.message;status.className="form-status error";}}
   }));
   $("#school-logo-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/logo",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#school-settings-status","Logo saved in a new settings version.","success");await loadCentralSettings();}catch(error){setMessage("#school-settings-status",error.message,"error");}});
 }
+let reportSheetData = null;
+function reportFieldRow(field, prefix) {
+  return '<div class="report-designer-row"><label class="check-row"><input type="checkbox" data-report-' + prefix + '-visible="' + escapeHTML(field.id) + '" ' + (field.visible ? 'checked' : '') + '><span>' + escapeHTML(field.id) + '</span></label><label><span>Label</span><input data-report-' + prefix + '-label="' + escapeHTML(field.id) + '" maxlength="120" value="' + escapeHTML(field.label) + '"></label><label><span>Order</span><input data-report-' + prefix + '-order="' + escapeHTML(field.id) + '" type="number" min="1" max="40" value="' + escapeHTML(field.order) + '"></label></div>';
+}
+function renderReportSheetControls(template) {
+  reportSheetData = structuredClone(template);
+  const form=$("#report-sheet-form");if(!form)return;
+  form.elements.pageLayout.value=template.pageLayout;form.elements.heading.value=template.heading;form.elements.footerText.value=template.footerText||"";form.elements.customFields.value=JSON.stringify(template.customFields||[],null,2);
+  setHTML("#report-sheet-sections",template.sections.map(section=>'<div class="report-designer-row"><label class="check-row"><input type="checkbox" data-report-section-visible="'+escapeHTML(section.id)+'" '+(section.visible?'checked':'')+'><span>'+escapeHTML(section.id)+'</span></label><label><span>Section heading</span><input data-report-section-label="'+escapeHTML(section.id)+'" maxlength="80" value="'+escapeHTML(section.label)+'"></label><label><span>Order</span><input data-report-section-order="'+escapeHTML(section.id)+'" type="number" min="1" max="10" value="'+escapeHTML(section.order)+'"></label></div>').join(""));
+  setHTML("#report-sheet-fields",template.fields.map(field=>reportFieldRow(field,"field")).join(""));setHTML("#report-sheet-columns",template.columns.map(field=>reportFieldRow(field,"column")).join(""));renderReportSheetPreview(readReportSheetForm(false));
+}
+function readReportSheetForm(parseCustom=true) {
+  const form=$("#report-sheet-form"),base=structuredClone(reportSheetData);base.pageLayout=form.elements.pageLayout.value;base.heading=form.elements.heading.value.trim();base.footerText=form.elements.footerText.value;
+  for(const section of base.sections){section.visible=form.querySelector('[data-report-section-visible="'+CSS.escape(section.id)+'"]').checked;section.label=form.querySelector('[data-report-section-label="'+CSS.escape(section.id)+'"]').value;section.order=Number(form.querySelector('[data-report-section-order="'+CSS.escape(section.id)+'"]').value);}
+  for(const [rows,prefix] of [[base.fields,"field"],[base.columns,"column"]])for(const row of rows){row.visible=form.querySelector('[data-report-'+prefix+'-visible="'+CSS.escape(row.id)+'"]').checked;row.label=form.querySelector('[data-report-'+prefix+'-label="'+CSS.escape(row.id)+'"]').value;row.order=Number(form.querySelector('[data-report-'+prefix+'-order="'+CSS.escape(row.id)+'"]').value);}
+  if(parseCustom)base.customFields=JSON.parse(form.elements.customFields.value||"[]");return base;
+}
+function renderReportSheetPreview(template) {
+  const host=$("#report-sheet-preview");if(!host)return;host.replaceChildren();host.className="report-sheet-preview "+(template.pageLayout==="A4_LANDSCAPE"?"landscape":"portrait");
+  for(const section of [...template.sections].filter(row=>row.visible).sort((a,b)=>a.order-b.order)){
+    const block=document.createElement("section");block.className="report-preview-section";
+    const title=document.createElement("h3");title.textContent=section.id==="school"?(template.fields.some(field=>field.id==="reportHeading"&&field.visible)?template.heading:section.label):section.label;block.append(title);
+    if(section.id==="school"||section.id!=="results")for(const field of [...template.fields,...(template.customFields||[])].filter(row=>row.visible&&row.section===section.id).sort((a,b)=>a.order-b.order)){const p=document.createElement("p"),strong=document.createElement("strong");strong.textContent=field.label+": ";p.append(strong,document.createTextNode("Sample value"));block.append(p);}
+    else if(section.id==="results"){const table=document.createElement("table"),head=document.createElement("tr");for(const col of [...template.columns].filter(row=>row.visible).sort((a,b)=>a.order-b.order)){const th=document.createElement("th");th.textContent=col.label;head.append(th);}table.append(head);for(const titleText of ["Sample student","Another student"]){const row=document.createElement("tr");for(const col of [...template.columns].filter(item=>item.visible).sort((a,b)=>a.order-b.order)){const cell=document.createElement("td");cell.textContent=col.id==="subject"?"Mathematics":col.id==="grade"?"A":col.id==="position"?"1":"80";row.append(cell);}table.append(row);}block.append(table);}
+    host.append(block);
+  }
+  if(!host.childElementCount){const empty=document.createElement("p");empty.textContent="No sections are visible in this layout.";host.append(empty);}
+}
+function initializeReportSheetDesigner() {
+  if(currentUser?.role!=="ADMIN"||!alumniCan("SYSTEM_MANAGE"))return;
+  const form=$("#report-sheet-form");if(!form)return;
+  const preview=()=>{try{renderReportSheetPreview(readReportSheetForm());}catch(error){setMessage("#report-sheet-status",error.message,"error");}};
+  form.addEventListener("input",preview);$("#report-sheet-preview-button")?.addEventListener("click",preview);
+  $("#report-sheet-reset")?.addEventListener("click",async()=>{try{const data=await api("/api/admin/settings");renderReportSheetControls(data.defaultReportSheet);}catch(error){setMessage("#report-sheet-status",error.message,"error");}});
+  form.addEventListener("submit",async event=>{event.preventDefault();try{const template=readReportSheetForm(),reason=form.elements.reason.value;await api("/api/admin/settings/reportSheet",{method:"PUT",body:JSON.stringify({reason,settings:template})});setMessage("#report-sheet-status","Report-sheet layout saved and versioned.","success");const data=await api("/api/admin/settings");renderReportSheetControls(data.settings.reportSheet);form.elements.reason.value=reason;}catch(error){setMessage("#report-sheet-status",error.message,"error");}});
+}
+async function loadReportSheetDesigner(){const data=await api("/api/admin/settings");renderReportSheetControls(data.settings.reportSheet||data.defaultReportSheet);}
+
 async function initializeAdmin() {
 
   try {
@@ -5968,6 +6037,7 @@ async function initializeAdmin() {
     initializeStaffManagement();
     initializeContentManagement();
     initializeCentralSettings();
+    initializeReportSheetDesigner();
 
 
     const initializationJobs = [loadOverview()];
@@ -5977,6 +6047,7 @@ async function initializeAdmin() {
     if (alumniCan("ALUMNI_VERIFY")) initializationJobs.push(loadUpdateRequests());
     if (currentUser?.role === "ADMIN") initializationJobs.push(loadMessages(), loadPublicSettings());
     if (currentUser?.role === "ADMIN" && alumniCan("SYSTEM_MANAGE")) initializationJobs.push(loadCentralSettings());
+    if (currentUser?.role === "ADMIN" && alumniCan("SYSTEM_MANAGE")) initializationJobs.push(loadReportSheetDesigner());
     await Promise.all(initializationJobs);
 
     initializeResultUI();

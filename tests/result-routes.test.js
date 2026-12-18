@@ -4,7 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { registerResultRoutes } from "../server/result-routes.js";
 
-const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student"];
+const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student"];
 const db = Object.fromEntries(names.map(name => [name, []]));
 let server, origin;
 
@@ -312,6 +312,24 @@ test("four CA components are bounded and the server derives subtotal, total and 
   assert.equal(db.studentSubjectResult[1].grade, "F");
 });
 
+test("versioned assessment settings control new-period score limits and grade boundaries", async () => {
+  const math = await createSubject("Mathematics"), assignment = await assign("staff1", math.id), period = await createPeriod();
+  period.settingsVersionId = "settings-v2";
+  db.resultPeriod.find(row => row.id === period.id).settingsVersionId = "settings-v2";
+  db.schoolSettingsVersion.push({ id: "settings-v2", config: { assessment: { caMaxima: [5,5,5,5], examinationMaximum: 40, totalMaximum: 60, gradeBoundaries: [{grade:"A",minimum:50},{grade:"B",minimum:30},{grade:"F",minimum:0}] } } });
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  const roster = await json(await call(`${path}/roster`, "teacher"));
+  assert.deepEqual(roster.assessmentPolicy.caMaxima, [5,5,5,5]);
+  assert.equal((await call(`${path}/draft`, "teacher", "PUT", { entries: [{ enrollmentId:"enroll1",ca1Score:6,ca2Score:0,ca3Score:0,ca4Score:0,examScore:40 }] })).status, 400);
+  const saved = await call(`${path}/draft`, "teacher", "PUT", { entries: [
+    { enrollmentId:"enroll1",ca1Score:5,ca2Score:5,ca3Score:5,ca4Score:5,examScore:40 },
+    { enrollmentId:"enroll2",attendance:"ABSENT" }
+  ] });
+  assert.equal(saved.status, 200);
+  assert.equal(db.studentSubjectResult[0].totalScore, 60);
+  assert.equal(db.studentSubjectResult[0].grade, "A");
+});
+
 test("component drafts cannot submit while incomplete and absent students stay unranked", async () => {
   const math = await createSubject("Mathematics");
   const assignment = await assign("staff1", math.id);
@@ -359,8 +377,11 @@ test("grade boundaries are assigned from server totals and aggregate-only legacy
   const math = await createSubject("Mathematics");
   const assignment = await assign("staff1", math.id);
   const period = await createPeriod();
+  period.settingsVersionId = "handbook-v1";
+  db.resultPeriod.find(row => row.id === period.id).settingsVersionId = "handbook-v1";
+  db.schoolSettingsVersion.push({ id: "handbook-v1", config: { assessment: { caMaxima: [10,10,10,10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: [{grade:"A",minimum:75},{grade:"B",minimum:65},{grade:"C",minimum:55},{grade:"D",minimum:45},{grade:"E",minimum:40},{grade:"F",minimum:0}] } } });
   const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}/draft`;
-  for (const [score, grade] of [[70,"A"],[60,"B"],[50,"C"],[45,"D"],[40,"E"],[39,"F"]]) {
+  for (const [score, grade] of [[75,"A"],[74,"B"],[65,"B"],[64,"C"],[55,"C"],[54,"D"],[45,"D"],[44,"E"],[40,"E"],[39,"F"]]) {
     let ca = Math.min(score, 40);
     const components = [0, 0, 0, 0].map(() => { const value = Math.min(ca, 10); ca -= value; return value; });
     const response = await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: components[0], ca2Score: components[1], ca3Score: components[2], ca4Score: components[3], examScore: score - Math.min(score, 40) }] });
@@ -368,6 +389,7 @@ test("grade boundaries are assigned from server totals and aggregate-only legacy
     const result = db.studentSubjectResult.find(row => row.enrollmentId === "enroll1");
     assert.equal(result.grade, grade, `grade boundary for ${score}`);
   }
+  db.resultPeriod.find(row => row.id === period.id).settingsVersionId = null;
   await call(path, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 24, examScore: 50 }] });
   const legacy = db.studentSubjectResult.find(row => row.enrollmentId === "enroll1");
   assert.equal(legacy.caScore, 24);
@@ -433,6 +455,23 @@ test("publication requires every required subject approved or an authorized reas
   assert.equal(db.classResultPublication.length, 1);
   assert.equal((await call(publishPath, "admin", "POST", {})).status, 409);
   assert.equal((await call(`/api/admin/results/periods/${period.id}/classes/class1/broadsheet`, "reviewer")).status, 200);
+});
+
+test("publication rechecks completeness when the class roster changes after approval", async () => {
+  const math = await createSubject("Mathematics");
+  await requireSubjects([math.id]);
+  const assignment = await assign("staff1", math.id);
+  const period = await createPeriod();
+  const submission = await submitAndApprove(assignment, period);
+  db.enrollment.push({ id: "enroll-late", studentId: "student-late", classId: "class1", sessionId: "session1", status: "ENROLLED" });
+
+  const publishPath = `/api/admin/results/periods/${period.id}/classes/class1/publish`;
+  const blocked = await call(publishPath, "admin", "POST", {});
+  assert.equal(blocked.status, 409);
+  assert.deepEqual((await json(blocked)).missingSubjectIds, [math.id]);
+
+  db.studentSubjectResult.push({ id: "late-result", resultPeriodId: period.id, studentId: "student-late", enrollmentId: "enroll-late", classId: "class1", sessionId: "session1", subjectId: math.id, submissionId: submission.id, attendance: "PRESENT", caScore: 38, examScore: 59, totalScore: 97 });
+  assert.equal((await call(publishPath, "admin", "POST", {})).status, 201);
 });
 
 test("student result retrieval is identity-scoped and returns only class-published results", async () => {

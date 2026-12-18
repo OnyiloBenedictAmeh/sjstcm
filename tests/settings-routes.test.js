@@ -1,0 +1,92 @@
+import test, { before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import { createServer } from "node:http";
+import { defaultReportSheet, defaultSchoolSettings, validateSettingsSection } from "../server/central-settings.js";
+import { registerSchoolSettingsRoutes } from "../server/settings-routes.js";
+
+const state = { revision: 1, config: defaultSchoolSettings(), audits: [] };
+let server, origin;
+const auth = (req,res,next) => { const role=req.get("x-role"); if(!role)return res.status(401).json({error:"Authentication required"}); req.user={role,sub:"admin-1"}; next(); };
+const allow = (...roles) => (req,res,next) => roles.includes(req.user.role) ? next() : res.status(403).json({error:"Forbidden"});
+const permission = key => (req,res,next) => (req.get("x-permission")===key) ? next() : res.status(403).json({error:"Forbidden"});
+const prisma = {
+  $transaction: async fn => fn(prisma),
+  session: { findMany: async () => [{id:"session-1",name:"2026/2027",isCurrent:true}] },
+  subject: { findMany: async () => [{id:"math",name:"Mathematics"}] },
+  schoolSettingsCurrent: { findUnique: async () => ({id:"default",versionId:"version-"+state.revision,version:{id:"version-"+state.revision,revision:state.revision,config:structuredClone(state.config)}}), update: async ({data}) => { state.revision++; state.config=structuredClone(state.nextConfig||state.config); return data; }, create: async () => ({}) },
+  schoolSettingsVersion: { create: async ({data}) => { state.nextConfig=structuredClone(data.config); return {id:"version-"+(state.revision+1),revision:state.revision+1,...data}; } },
+  schoolSettingsAudit: { create: async ({data}) => {state.audits.push(data);return data;}, findMany: async () => state.audits.map((row,i)=>({...row,createdAt:new Date("2026-12-01T00:00:00Z"),actor:{email:"admin@example.test"},version:{revision:i+1}})) },
+  resultCardSettings: { findUnique: async () => null }, promotionPolicy: { findUnique: async () => null }
+};
+
+before(async()=>{const app=express();app.use(express.json());registerSchoolSettingsRoutes(app,prisma,auth,allow,permission,{});server=createServer(app);await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));origin="http://127.0.0.1:"+server.address().port;});
+after(async()=>{if(server)await new Promise(resolve=>server.close(resolve));});
+beforeEach(()=>{state.revision=1;state.config=defaultSchoolSettings();state.audits=[];state.nextConfig=null;});
+const request=(path,{role="ADMIN",permitted=true,method="GET",body}={})=>fetch(origin+path,{method,headers:{...(role?{"x-role":role}:{}),...(permitted?{"x-permission":"SYSTEM_MANAGE"}:{}),...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+
+test("central settings routes require an authorized Admin",async()=>{
+  assert.equal((await request("/api/admin/settings",{role:null})).status,401);
+  assert.equal((await request("/api/admin/settings",{role:"STAFF"})).status,403);
+  assert.equal((await request("/api/admin/settings",{permitted:false})).status,403);
+  assert.equal((await request("/api/admin/settings")).status,200);
+});
+
+test("settings validation rejects invalid schemes and leaves unspecified result policies unset",async()=>{
+  const config=defaultSchoolSettings();
+  assert.deepEqual(config.resultPolicies,{absent:null,exempt:null,incomplete:null,retake:null});
+  assert.match(await validateSettingsSection(prisma,"assessment",{...config.assessment,caMaxima:[10,10,10,9]}),/Total maximum/);
+  assert.match(await validateSettingsSection(prisma,"schoolProfile",{...config.schoolProfile,colours:{navy:"red",accent:"#0057b8",gold:"#f7c900"}}),/hex values/);
+  assert.match(await validateSettingsSection(prisma,"resultPolicies",{absent:"AUTO_FAIL",exempt:null,incomplete:null,retake:null}),/Unsupported absent/);
+});
+
+test("new central settings defaults match the handbook assessment and promotion policy",()=>{
+  const settings=defaultSchoolSettings();
+  assert.deepEqual(settings.assessment.caMaxima,[10,10,10,10]);
+  assert.equal(settings.assessment.examinationMaximum,60);
+  assert.equal(settings.assessment.totalMaximum,100);
+  assert.deepEqual(settings.assessment.gradeBoundaries,[{grade:"A",minimum:75},{grade:"B",minimum:65},{grade:"C",minimum:55},{grade:"D",minimum:45},{grade:"E",minimum:40},{grade:"F",minimum:0}]);
+  assert.equal(settings.promotion.minimumAverage,45);
+});
+
+test("report-sheet templates validate supported fields, layouts and order",async()=>{
+  const template=defaultReportSheet();
+  assert.equal(await validateSettingsSection(prisma,"reportSheet",template),null);
+  assert.match(await validateSettingsSection(prisma,"reportSheet",{...template,pageLayout:"LEGAL"}),/layout is invalid/);
+  assert.match(await validateSettingsSection(prisma,"reportSheet",{...template,columns:template.columns.map((column,index)=>({...column,order:index===1?1:column.order}))}),/unique display positions/);
+  assert.match(await validateSettingsSection(prisma,"reportSheet",{...template,fields:template.fields.map(field=>field.id==="studentId"?{...field,id:"secretField"}:field)}),/supported IDs/);
+});
+
+test("Admin can save and retrieve central settings with previous and new values in audit history",async()=>{
+  const before=structuredClone(state.config.schoolProfile),after={...before,name:"St Joseph's College"};
+  const response=await request("/api/admin/settings/schoolProfile",{method:"PUT",body:{reason:"Approved school name update",settings:after}});
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).revision,2);
+  assert.equal(state.audits.length,1);
+  assert.deepEqual(state.audits[0].before.schoolProfile,before);
+  assert.deepEqual(state.audits[0].after.schoolProfile,after);
+  const fetched=await (await request("/api/admin/settings")).json();
+  assert.equal(fetched.settings.schoolProfile.name,after.name);
+  assert.equal((await request("/api/admin/settings/audit")).status,200);
+});
+
+test("Admin can version, retrieve and audit a report-sheet template",async()=>{
+  const template=defaultReportSheet();template.heading="TERM REPORT";template.pageLayout="A4_LANDSCAPE";
+  const response=await request("/api/admin/settings/reportSheet",{method:"PUT",body:{reason:"Approved report design",settings:template}});
+  assert.equal(response.status,200);
+  assert.equal(state.config.reportSheet.heading,"TERM REPORT");
+  assert.equal(state.audits[0].section,"reportSheet");
+  const current=await (await request("/api/admin/settings")).json();
+  assert.equal(current.settings.reportSheet.pageLayout,"A4_LANDSCAPE");
+  assert.equal(current.defaultReportSheet.pageLayout,"A4_PORTRAIT");
+});
+
+test("invalid updates are rejected and public settings expose only the allowlisted profile",async()=>{
+  const invalid=await request("/api/admin/settings/assessment",{method:"PUT",body:{reason:"Update assessment",settings:{caMaxima:[10,10,10,10],examinationMaximum:60,totalMaximum:100,gradeBoundaries:[]}}});
+  assert.equal(invalid.status,400);
+  const publicResponse=await fetch(origin+"/api/settings/public");
+  const publicSettings=await publicResponse.json();
+  assert.deepEqual(Object.keys(publicSettings).sort(),["abbreviation","address","colours","email","logoUrl","motto","phone","schoolName"].sort());
+  assert.equal("assessment" in publicSettings,false);
+  assert.equal("principalName" in publicSettings,false);
+});

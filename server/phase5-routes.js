@@ -1,11 +1,11 @@
-import { currentSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
 const clean = value => typeof value === "string" ? value.trim() : "";
 const plain = value => value == null ? null : JSON.parse(JSON.stringify(value));
 
-export function assessPromotion({ results, requiredSubjectIds, subjectRequirements = [], minimumAverage = 40 }) {
+export function assessPromotion({ results, requiredSubjectIds, subjectRequirements = [], minimumAverage = 45 }) {
   const bySubject = new Map(results.map(result => [result.subjectId, result]));
   const missing = requiredSubjectIds.filter(id => !bySubject.has(id));
   const unresolved = results.filter(result => result.attendance !== "PRESENT" || !Number.isFinite(result.totalScore));
@@ -21,12 +21,12 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const version = await prisma.schoolSettingsVersion.findUnique({ where: { id: period.settingsVersionId }, select: { config: true } });
       if (version?.config) return version.config;
     }
-    return (await currentSchoolSettings(prisma, null))?.config || null;
+    return null;
   };
   const promotionPolicyForPeriod = async period => {
     const config = await configForPeriod(period);
-    if (config?.promotion) return { minimumAverage: config.promotion.minimumAverage, subjectRequirements: config.promotion.subjectRequirements };
-    return prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } });
+    if (config?.promotion) return { minimumAverage: config.promotion.minimumAverage, subjectRequirements: config.promotion.subjectRequirements, reviewSettings: config.promotion.reviewSettings };
+    return { ...(await prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } })), reviewSettings: { requireReason: true, allowOverride: true } };
   };
   const staffCurrent = async (req, res, next) => {
     if (req.user.role !== "STAFF") return next();
@@ -77,8 +77,8 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       if (Number(settings.price) <= 0) return fail(res, "Configure a result-card price before recording payments.", 409);
       if (amount !== Number(settings.price)) return fail(res, `Recorded amount must match the configured result-card price (${Number(settings.price).toFixed(2)}).`, 409);
       const row = await prisma.$transaction(async tx => {
-        const payment = await tx.resultCardPayment.create({ data: { studentId: student.id, sessionId, term, amount, method, referenceNumber, paidAt, recordedByUserId: req.user.sub } });
-        await tx.resultCardPaymentAudit.create({ data: { paymentId: payment.id, actorUserId: req.user.sub, action: "RECORDED", reason: "Payment recorded by bursary staff", after: plain(payment) } });
+        const payment = await tx.resultCardPayment.create({ data: { studentId: student.id, sessionId, term, amount, method, referenceNumber, paidAt, status: "CONFIRMED", recordedByUserId: req.user.sub } });
+        await tx.resultCardPaymentAudit.create({ data: { paymentId: payment.id, actorUserId: req.user.sub, action: "RECORDED", reason: `Payment recorded by ${req.user.role === "ADMIN" ? "Admin" : "bursary staff"}`, after: plain(payment) } });
         return payment;
       });
       return res.status(201).json(row);
@@ -128,20 +128,69 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     const sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
     if (!sessionId || !TERMS.has(term)) return fail(res, "Choose a session and term.");
     try {
-      const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, enrollments: { where: { sessionId }, include: { class: true } } } });
+      const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true } } } });
       if (!student) return fail(res, "Student profile not found.", 404);
       const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, include: { session: true } });
       if (!period) return fail(res, "No result period exists for this session and term.", 404);
       const enrollment = student.enrollments[0];
       if (!enrollment || !await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: enrollment.classId } })) return fail(res, "Results have not been published for this student.", 404);
-      const settings = await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
+      const storedConfig = await configForPeriod(period);
+      const config = storedConfig || defaultSchoolSettings();
+      const legacySettings = storedConfig ? null : await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
+      const settings = storedConfig ? { ...config.finance, schoolProfile: config.schoolProfile } : { ...config.finance, ...legacySettings, schoolProfile: config.schoolProfile };
       if (settings?.paymentRequired) {
         const payment = await prisma.resultCardPayment.findFirst({ where: { studentId: student.id, sessionId, status: "CONFIRMED", ...(settings.scope === "PER_TERM" ? { term } : {}) } });
         if (!payment) return fail(res, "Confirmed payment is required before the official result card can be printed.", 402);
       }
-      if (!clean(settings?.schoolAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
+      const cardAddress = settings?.schoolAddress || settings?.schoolProfile?.address;
+      if (!clean(cardAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
+      const [results, exemptions] = await Promise.all([
+        prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } }),
+        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: enrollment.classId } }, include: { requirement: { select: { subjectId: true } } } })
+      ]);
+      const mappedResults = results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }));
+      const policies = config.resultPolicies || {}, eligibleScores = [], reviewCases = [];
+      for (const row of mappedResults) {
+        const score = row.attendance === "ABSENT" || row.totalScore == null ? null : row.totalScore;
+        if (score != null) eligibleScores.push(score);
+        else {
+          const disposition = row.attendance === "ABSENT" ? policies.absent : policies.incomplete;
+          if (disposition === "COUNT_AS_ZERO") eligibleScores.push(0);
+          if (["REVIEW_REQUIRED","RETAKE_REQUIRED"].includes(disposition)) reviewCases.push(row.subject);
+        }
+      }
+      for (const exemption of exemptions) {
+        if (policies.exempt === "COUNT_AS_ZERO") eligibleScores.push(0);
+        if (["REVIEW_REQUIRED","RETAKE_REQUIRED"].includes(policies.exempt)) reviewCases.push(exemption.requirement.subjectId);
+      }
+      const studentName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ");
+      const average = eligibleScores.length ? eligibleScores.reduce((sum, score) => sum + score, 0) / eligibleScores.length : null;
+      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTC", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, resultPolicies: policies, summary: { average, reviewCases }, affectiveAssessments: [], psychomotorAssessments: [], attendance: null, comments: {}, signatures: { teacherName: enrollment.class.classTeacher || "", principalName: config.schoolProfile?.principalName || "" }, results: mappedResults });
+    } catch { return fail(res, "Unable to load official result card.", 500); }
+  });
+
+  app.get("/api/admin/results/card", auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE"), async (req, res) => {
+    const studentCode = clean(req.query.studentId), sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
+    if (!studentCode || !sessionId || !TERMS.has(term)) return fail(res, "Student ID, session and term are required.");
+    try {
+      const student = await prisma.student.findFirst({ where: { studentId: studentCode }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true } } } });
+      if (!student) return fail(res, "Student profile not found.", 404);
+      const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, include: { session: true } });
+      if (!period) return fail(res, "No result period exists for this session and term.", 404);
+      const enrollment = student.enrollments[0];
+      if (!enrollment || !await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: enrollment.classId } })) return fail(res, "Results have not been published for this student.", 404);
+      const storedConfig = await configForPeriod(period), config = storedConfig || defaultSchoolSettings();
+      const legacySettings = storedConfig ? null : await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
+      const settings = storedConfig ? { ...config.finance, schoolProfile: config.schoolProfile } : { ...config.finance, ...legacySettings, schoolProfile: config.schoolProfile };
+      if (settings?.paymentRequired) {
+        const payment = await prisma.resultCardPayment.findFirst({ where: { studentId: student.id, sessionId, status: "CONFIRMED", ...(settings.scope === "PER_TERM" ? { term } : {}) } });
+        if (!payment) return fail(res, "Confirmed payment is required before the official result card can be printed.", 402);
+      }
+      const cardAddress = settings?.schoolAddress || settings?.schoolProfile?.address;
+      if (!clean(cardAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
       const results = await prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } });
-      return res.json({ school: { name: "St. Joseph's Science and Technical College, Makurdi", address: settings.schoolAddress }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName }, class: enrollment.class, session: period.session, term, results: results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance })) });
+      const mappedResults = results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }));
+      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTC", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, summary: { average: mappedResults.length ? mappedResults.reduce((sum, row) => sum + (row.totalScore || 0), 0) / mappedResults.length : null }, results: mappedResults });
     } catch { return fail(res, "Unable to load official result card.", 500); }
   });
 
@@ -183,17 +232,19 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
   });
   app.post("/api/admin/promotions/decisions", ...promotionAdmin, async (req, res) => {
     const { enrollmentId, resultPeriodId, action } = req.body || {}, reason = clean(req.body?.reason);
-    if (!enrollmentId || !resultPeriodId || !["APPROVE", "WITHHOLD", "DEFER"].includes(action) || reason.length < 4) return fail(res, "Choose an enrollment, result period, decision and reason.");
+    if (!enrollmentId || !resultPeriodId || !["APPROVE", "WITHHOLD", "DEFER"].includes(action) || reason.length > 1000) return fail(res, "Choose an enrollment, result period and decision; provide a reason no longer than 1000 characters.");
     try {
       const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true } });
       const period = await prisma.resultPeriod.findUnique({ where: { id: resultPeriodId } });
       if (!enrollment || !period || enrollment.sessionId !== period.sessionId) return fail(res, "Enrollment and approved result period do not match.", 409);
+      const policy = await promotionPolicyForPeriod(period);
+      if (policy.reviewSettings?.requireReason !== false && reason.length < 4) return fail(res, "A reason of at least four characters is required for this promotion decision.");
       const duplicate = await prisma.promotionDecision.findFirst({ where: { studentId: enrollment.studentId, resultPeriodId, sourceClassId: enrollment.classId } });
       if (duplicate) return fail(res, "A decision already exists for this student and result period.", 409);
-      const policy = await promotionPolicyForPeriod(period);
       const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId } });
       const submissions = await prisma.resultSubmission.findMany({ where: { resultPeriodId, classId: enrollment.classId, status: "APPROVED" }, include: { results: true } });
       const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
+      if (action === "APPROVE" && policy.reviewSettings?.allowOverride === false && assessment.eligibility !== "ELIGIBLE") return fail(res, "This policy does not allow approval when results are ineligible or require review.", 409);
       const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
       if (action === "APPROVE") {
         const targetClassId = clean(req.body?.targetClassId), targetSessionId = clean(req.body?.targetSessionId);

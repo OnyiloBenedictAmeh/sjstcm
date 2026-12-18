@@ -1687,6 +1687,8 @@
 }
 
 @media (max-width: 600px) {
+  .report-designer-row { grid-template-columns: minmax(0, 1fr); }
+  .report-sheet-preview { padding: 16px; }
   .admin-topbar {
     min-height: 68px;
     padding: 10px 15px;
@@ -2235,6 +2237,22 @@
 /* Result compilation */
 .result-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
 .result-tabs [data-result-tab].active { background: var(--primary, #174b39); color: #fff; }
+.result-tabs [data-settings-tab].active { background: var(--primary, #174b39); color: #fff; }
+.school-settings-pane { display: none; }
+.school-settings-pane.active { display: block; }
+.central-settings-form { max-width: 100%; }
+.central-settings-form pre, #school-settings-audit-list pre { max-width: 36rem; max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.school-settings-pane .notice { margin: 12px 0; padding: 12px 14px; border-inline-start: 4px solid var(--accent, #0b5d96); background: #f2f6fb; }
+.report-designer-list { display: grid; gap: 9px; margin: 10px 0 20px; }
+.report-designer-row { display: grid; grid-template-columns: minmax(160px, .8fr) minmax(220px, 1.5fr) minmax(90px, .35fr); gap: 10px; align-items: end; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.report-designer-row .check-row { margin: 0 0 7px; }
+.report-designer-preview-panel { margin-top: 20px; }
+.report-sheet-preview { max-width: 880px; min-height: 480px; margin: 12px auto; padding: 30px; border: 1px solid var(--line); background: #fff; color: #172c45; box-shadow: 0 8px 28px #172c451c; }
+.report-sheet-preview.landscape { max-width: 1040px; }
+.report-preview-section { margin: 10px 0 18px; }
+.report-preview-section h3 { border-bottom: 1px solid #ccd5df; padding-bottom: 5px; }
+.report-sheet-preview table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.report-sheet-preview th, .report-sheet-preview td { padding: 5px; border: 1px solid #aab7c5; text-align: left; }
 .result-pane { display: none; }
 .result-pane.active { display: block; }
 .result-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }

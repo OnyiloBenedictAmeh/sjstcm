@@ -1,4 +1,4 @@
-import { currentSchoolSettings, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
 
 const errorResponse = (res, message, status = 400) => res.status(status).json({ error: message });
 const signatureMatches = (buffer, mime) => {
@@ -29,7 +29,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
         prisma.session.findMany({ orderBy: { name: "desc" }, select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } }),
         prisma.subject.findMany({ where: { isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true } })
       ]);
-      return res.json({ revision: version.revision, versionId: version.id, settings: version.config, sessions, subjects });
+      return res.json({ revision: version.revision, versionId: version.id, settings: version.config, defaultReportSheet: defaultReportSheet(), sessions, subjects });
     } catch (error) { console.error("CENTRAL SETTINGS LOAD ERROR:", error); return errorResponse(res, "Unable to load central settings.", 500); }
   });
   app.get("/api/admin/settings/audit", ...admin, async (req, res) => {
@@ -57,21 +57,24 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
       uploadTools.imageUpload.single("image")(req, res, async error => {
         if (error) return next(error);
         if (!req.file) return errorResponse(res, "Choose a school logo image.");
+        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+        if (reason.length < 4 || reason.length > 1000) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "A logo change reason between 4 and 1000 characters is required."); }
+        let uploadedAsset = null;
         try {
           const bytes = req.file.buffer || await import("node:fs/promises").then(fs => fs.readFile(req.file.path));
           if (!signatureMatches(bytes, req.file.mimetype)) {
             await uploadTools.cleanupNewImage({ localPath: req.file.path });
             return errorResponse(res, "The logo must be a valid JPG, PNG or WebP image.");
           }
-          const stored = await uploadTools.storeUploadedImage(req.file, "content", "public");
+          const stored = uploadedAsset = await uploadTools.storeUploadedImage(req.file, "content", "public");
           const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
           config.schoolProfile.logoUrl = stored.photoUrl;
-          const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "School logo updated";
-          if (reason.length < 4) return errorResponse(res, "A logo change reason is required.");
           const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
           return res.json({ revision: version.revision, settings: config.schoolProfile });
         } catch (saveError) {
           console.error("SCHOOL LOGO SAVE ERROR:", saveError);
+          if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset);
+          else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
           return errorResponse(res, "Unable to save the school logo.", 500);
         }
       });

@@ -1,6 +1,30 @@
 const TERMS = ["FIRST", "SECOND", "THIRD"];
 const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const text = value => typeof value === "string" ? value.trim() : "";
+const reportSections = ["school", "period", "student", "results", "attendance", "performance", "domains", "comments", "signatures", "footer"];
+const reportFields = [
+  ["schoolLogo","School logo","school"],["schoolName","School name","school"],["abbreviation","Abbreviation","school"],["address","School address","school"],["contacts","Contact details","school"],["motto","Motto","school"],
+  ["reportHeading","Report heading","period"],["session","Academic session","period"],["term","Term","period"],
+  ["studentPhoto","Student photograph","student"],["studentName","Student name","student"],["studentId","Permanent student ID","student"],["class","Class","student"],["admissionDetails","Admission details","student"],
+  ["daysPresent","Days present","attendance"],["daysAbsent","Days absent","attendance"],["totalSchoolDays","Total school days","attendance"],
+  ["average","Average","performance"],["overallPosition","Overall position","performance"],["resultRemarks","Result remarks","performance"],
+  ["affectiveAssessment","Affective assessment","domains"],["psychomotorAssessment","Psychomotor assessment","domains"],
+  ["teacherComment","Form Master/class teacher comments","comments"],["principalComment","Principal/head teacher comments","comments"],
+  ["teacherName","Teacher name","signatures"],["teacherSignature","Teacher signature","signatures"],["teacherDate","Teacher date","signatures"],["principalName","Principal name","signatures"],["principalSignature","Principal signature","signatures"],["principalDate","Principal date","signatures"],["schoolStamp","School stamp","signatures"],
+  ["footerText","Footer text","footer"]
+];
+const reportColumns = [["subject","Subject"],["ca1Score","CA1"],["ca2Score","CA2"],["ca3Score","CA3"],["ca4Score","CA4"],["caScore","CA subtotal"],["examScore","Examination"],["totalScore","Total"],["grade","Grade"],["position","Position"]];
+export function defaultReportSheet() {
+  return {
+    pageLayout: "A4_PORTRAIT",
+    heading: "STUDENT REPORT SHEET",
+    sections: reportSections.map((id, order) => ({ id, label: id.replace(/(^|[A-Z])/g, " $1").replace(/^./, x => x.toUpperCase()).trim(), visible: true, order: order + 1 })),
+    fields: reportFields.map(([id,label,section], order) => ({ id,label,section,visible:true,order:order+1 })),
+    columns: reportColumns.map(([id,label],order)=>({id,label,visible:true,order:order+1})),
+    footerText: "This report contains results approved and published by the school.",
+    customFields: []
+  };
+}
 const DEFAULT_CONFIG = {
   schoolProfile: {
     name: "St. Joseph's Science and Technical College",
@@ -16,18 +40,19 @@ const DEFAULT_CONFIG = {
     colours: { navy: "#082b59", accent: "#0057b8", gold: "#f7c900" }
   },
   academic: { supportedTerms: TERMS, calendars: [] },
-  assessment: { caMaxima: [10, 10, 10, 10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: [{ grade: "A", minimum: 70 }, { grade: "B", minimum: 60 }, { grade: "C", minimum: 50 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }] },
-  promotion: { minimumAverage: 40, subjectRequirements: [], reviewSettings: { requireReason: true, allowOverride: true } },
+  assessment: { caMaxima: [10, 10, 10, 10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: [{ grade: "A", minimum: 75 }, { grade: "B", minimum: 65 }, { grade: "C", minimum: 55 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }] },
+  promotion: { minimumAverage: 45, subjectRequirements: [], reviewSettings: { requireReason: true, allowOverride: true } },
   resultPolicies: { absent: null, exempt: null, incomplete: null, retake: null },
   finance: { price: 0, scope: "PER_TERM", paymentRequired: false, schoolAddress: "", receiptPrefix: "", receiptFooter: "" },
-  assessmentDomains: []
+  assessmentDomains: [],
+  reportSheet: defaultReportSheet()
 };
 
 export function defaultSchoolSettings() { return clone(DEFAULT_CONFIG); }
 
 export async function currentSchoolSettings(prisma, actorUserId) {
   let current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
-  if (current) return current.version;
+  if (current) return { ...current.version, config: { ...current.version.config, reportSheet: current.version.config.reportSheet || defaultReportSheet() } };
   const [finance, promotion] = await Promise.all([
     prisma.resultCardSettings.findUnique({ where: { id: "default" } }).catch(() => null),
     prisma.promotionPolicy.findUnique({ where: { id: "default" }, include: { subjectRequirements: true } }).catch(() => null)
@@ -43,7 +68,7 @@ export async function currentSchoolSettings(prisma, actorUserId) {
     }, { isolationLevel: "Serializable" });
   } catch (error) { if (error?.code !== "P2002" && error?.code !== "P2034") throw error; }
   current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
-  return current?.version || null;
+  return current?.version ? { ...current.version, config: { ...current.version.config, reportSheet: current.version.config.reportSheet || defaultReportSheet() } } : null;
 }
 
 async function syncLegacySettings(tx, section, config, actorUserId, reason) {
@@ -66,6 +91,9 @@ export async function saveSettingsVersion(prisma, { actorUserId, section, reason
   const current = await currentSchoolSettings(prisma, actorUserId);
   const before = current.config;
   const version = await prisma.$transaction(async tx => {
+    // Freeze pre-central periods against the policy that was active immediately
+    // before this explicit change; later edits then apply only to future periods.
+    if (tx.resultPeriod?.updateMany) await tx.resultPeriod.updateMany({ where: { settingsVersionId: null }, data: { settingsVersionId: current.id } });
     const created = await tx.schoolSettingsVersion.create({ data: { revision: current.revision + 1, config, createdById: actorUserId } });
     await tx.schoolSettingsCurrent.update({ where: { id: "default" }, data: { versionId: created.id } });
     await tx.schoolSettingsAudit.create({ data: { versionId: created.id, actorUserId, section, reason, before: clone(before), after: clone(config) } });
@@ -135,6 +163,13 @@ export async function validateSettingsSection(prisma, section, input) {
       if (keys.has(key)) return "Assessment domain names must be unique within each domain type.";
       keys.add(key);
     }
+    return null;
+  }
+  if (section === "reportSheet") {
+    if (!input || !["A4_PORTRAIT","A4_LANDSCAPE"].includes(input.pageLayout) || !boundedText(input.heading,120) || !Array.isArray(input.sections) || !Array.isArray(input.fields) || !Array.isArray(input.columns) || !Array.isArray(input.customFields) || !boundedText(input.footerText, 500, true)) return "Report sheet layout is invalid.";
+    const validOrdered = (rows, ids, labelMax) => rows.length === ids.length && new Set(rows.map(row => row.id)).size === rows.length && new Set(rows.map(row => row.order)).size === rows.length && rows.every(row => ids.includes(row.id) && boundedText(row.label, labelMax) && typeof row.visible === "boolean" && Number.isInteger(row.order) && row.order >= 1 && row.order <= rows.length);
+    if (!validOrdered(input.sections, reportSections, 80) || !validOrdered(input.fields, reportFields.map(row => row[0]), 120) || input.fields.some(field => field.section !== reportFields.find(row => row[0] === field.id)?.[2]) || !validOrdered(input.columns, reportColumns.map(row => row[0]), 80)) return "Report sections, fields and table columns must use supported IDs, labels, visibility values and unique display positions.";
+    if (input.customFields.length > 20 || input.customFields.some((field,index) => !boundedText(field.id,40) || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(field.id) || !boundedText(field.label,120) || !reportSections.some(section => section.id === field.section) || typeof field.visible !== "boolean" || !Number.isInteger(field.order) || field.order < 1 || field.order > 20) || new Set(input.customFields.map(field=>field.id)).size !== input.customFields.length) return "Additional fields must have unique safe IDs, labels, supported sections and display positions.";
     return null;
   }
   return "Unknown settings section.";

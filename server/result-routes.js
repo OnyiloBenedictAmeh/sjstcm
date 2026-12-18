@@ -1,3 +1,5 @@
+import { currentSchoolSettings } from "./central-settings.js";
+
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const ATTENDANCE = new Set(["PRESENT", "ABSENT"]);
 const ACTIVE_ENROLLMENT = { not: "WITHDRAWN" };
@@ -20,7 +22,8 @@ function validScore(value, max) {
 }
 
 const CA_COMPONENTS = ["ca1Score", "ca2Score", "ca3Score", "ca4Score"];
-const DEFAULT_GRADES = [{ grade: "A", minimum: 70 }, { grade: "B", minimum: 60 }, { grade: "C", minimum: 50 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
+const LEGACY_UNVERSIONED_GRADES = [{ grade: "A", minimum: 70 }, { grade: "B", minimum: 60 }, { grade: "C", minimum: 50 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
+const DEFAULT_GRADES = [{ grade: "A", minimum: 75 }, { grade: "B", minimum: 65 }, { grade: "C", minimum: 55 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
 const gradeFor = (score, boundaries = DEFAULT_GRADES) => score == null ? null : [...boundaries].sort((a,b) => b.minimum-a.minimum).find(row => score >= row.minimum)?.grade ?? null;
 const hasCompleteCA = result => CA_COMPONENTS.every(key => result[key] != null) || result.caScore != null;
 const hasCompleteScore = result => result.examScore != null && hasCompleteCA(result);
@@ -34,7 +37,7 @@ function validateEntry(entry, policy = { caMaxima: [10,10,10,10], examinationMax
   if (hasComponents) {
     if (entry.caScore != null) return "CA subtotal is calculated from CA1 to CA4 and cannot be supplied.";
     for (const [index,key] of CA_COMPONENTS.entries()) if (!validScore(entry[key], policy.caMaxima[index])) return key.replace("Score", "").toUpperCase()+" must be an integer from 0 to "+policy.caMaxima[index]+".";
-  } else if (!validScore(entry.caScore, 40)) return "CA score must be an integer from 0 to 40.";
+  } else if (!validScore(entry.caScore, policy.caMaxima.reduce((sum, value) => sum + value, 0))) return "CA subtotal is above the configured component maximum.";
   if (!validScore(entry.examScore, policy.examinationMaximum)) return "Examination score must be an integer from 0 to "+policy.examinationMaximum+".";
   if (attendance === "ABSENT" && ([...CA_COMPONENTS, "caScore", "examScore"].some(key => entry[key] != null))) return "Absent students cannot have scores.";
   return null;
@@ -45,7 +48,7 @@ async function periodAssessmentPolicy(prisma, period) {
     const version = await prisma.schoolSettingsVersion.findUnique({ where: { id: period.settingsVersionId }, select: { config: true } });
     if (version?.config?.assessment) return version.config.assessment;
   }
-  return { caMaxima: [10,10,10,10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: DEFAULT_GRADES };
+  return { caMaxima: [10,10,10,10], examinationMaximum: 60, totalMaximum: 100, gradeBoundaries: LEGACY_UNVERSIONED_GRADES };
 }
 
 async function staffAssignment(prisma, userId, assignmentId) {
@@ -207,8 +210,8 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     const sessionId = idValue(req.body?.sessionId), term = req.body?.term;
     if (!sessionId || !TERMS.has(term)) return bad(res, "A valid session and FIRST, SECOND, or THIRD term are required.");
     try {
-      const current = prisma.schoolSettingsCurrent ? await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, select: { versionId: true } }) : null;
-      return res.status(201).json(await prisma.resultPeriod.create({ data: { sessionId, term, createdById: req.user.sub, ...(current?.versionId ? { settingsVersionId: current.versionId } : {}) } }));
+      const current = prisma.schoolSettingsCurrent ? await currentSchoolSettings(prisma, req.user.sub) : null;
+      return res.status(201).json(await prisma.resultPeriod.create({ data: { sessionId, term, createdById: req.user.sub, ...(current?.id ? { settingsVersionId: current.id } : {}) } }));
     }
     catch (error) { return fail(res, error, "RESULT PERIOD CREATE ERROR"); }
   });
@@ -303,6 +306,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       const period = await prisma.resultPeriod.findUnique({ where: { id: req.params.periodId } });
       if (!period || period.sessionId !== assignment.sessionId) return bad(res, "Result period not found for this assignment.", 404);
       const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
+      if (period.settingsVersionId && entries.some(entry => (entry.attendance ?? "PRESENT") !== "ABSENT" && !CA_COMPONENTS.every(key => Object.hasOwn(entry, key)))) return bad(res, "Versioned result periods require all four CA components; aggregate-only entry is retained for historical periods only.");
       const validationError = entries.map(entry => validateEntry(entry, assessmentPolicy)).find(Boolean);
       if (validationError) return bad(res, validationError);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
@@ -440,12 +444,19 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         if (existing) return { existing };
         const requirements = await tx.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId }, include: { exemptions: { where: { resultPeriodId: period.id } } } });
         if (!requirements.length) return { unconfigured: true };
+        const enrollments = await tx.enrollment.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true } });
         const missing = [];
         for (const requirement of requirements) {
           if (requirement.exemptions.length) continue;
           // Approved work from a previous primary remains valid after an audited handoff.
           const submission = await tx.resultSubmission.findFirst({ where: { resultPeriodId: period.id, classId: req.params.classId, subjectId: requirement.subjectId, status: "APPROVED" } });
-          if (!submission || submission.status !== "APPROVED") missing.push(requirement.subjectId);
+          if (!submission || submission.status !== "APPROVED") { missing.push(requirement.subjectId); continue; }
+          const results = await tx.studentSubjectResult.findMany({ where: { submissionId: submission.id } });
+          const byEnrollment = new Map(results.map(result => [result.enrollmentId, result]));
+          if (enrollments.some(enrollment => {
+            const result = byEnrollment.get(enrollment.id);
+            return !result || (result.attendance === "PRESENT" && !hasCompleteScore(result));
+          })) missing.push(requirement.subjectId);
         }
         if (missing.length) return { missing };
         const created = await tx.classResultPublication.create({ data: { resultPeriodId: period.id, classId: req.params.classId, publishedById: req.user.sub } });
@@ -482,15 +493,20 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (!student) return bad(res, "Student profile not found.", 404);
       const results = await prisma.studentSubjectResult.findMany({
         where: { studentId: student.id, resultPeriod: { publications: { some: {} } } },
-        include: { subject: { select: { id: true, name: true, code: true } }, resultPeriod: { include: { session: { select: { id: true, name: true } }, publications: true } }, enrollment: { include: { class: { select: { id: true, name: true } } } } },
+        include: { subject: { select: { id: true, name: true, code: true } }, resultPeriod: { include: { session: { select: { id: true, name: true } }, publications: true, settingsVersion: { select: { config: true } } } }, enrollment: { include: { class: { select: { id: true, name: true } } } } },
         orderBy: [{ resultPeriod: { session: { name: "desc" } } }, { subject: { name: "asc" } }]
       });
+      const periodIds = [...new Set(results.map(result => result.resultPeriodId))];
+      const classIds = [...new Set(results.map(result => result.enrollment.classId))];
+      const exemptions = periodIds.length && classIds.length ? await prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: { in: periodIds }, requirement: { classId: { in: classIds } } }, include: { requirement: { select: { classId: true, subjectId: true } } } }) : [];
       return res.json(results
         .filter(result => result.resultPeriod.publications.some(publication => publication.classId === result.enrollment.classId))
         .filter(result => !requestedSessionId || result.resultPeriod.sessionId === requestedSessionId)
         .filter(result => !requestedTerm || result.resultPeriod.term === requestedTerm)
         .map(result => ({
           term: result.resultPeriod.term,
+          resultPolicies: result.resultPeriod.settingsVersion?.config?.resultPolicies || null,
+          exemptSubjectIds: exemptions.filter(row => row.resultPeriodId === result.resultPeriodId && row.requirement.classId === result.enrollment.classId).map(row => row.requirement.subjectId),
           sessionId: result.resultPeriod.session.id,
           session: result.resultPeriod.session.name,
           class: result.enrollment.class,

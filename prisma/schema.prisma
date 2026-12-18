@@ -319,7 +319,7 @@ model ResultCardSettingsAudit {
 
 model PromotionPolicy {
   id String @id @default("default")
-  minimumAverage Float @default(40)
+  minimumAverage Float @default(45)
   updatedByUserId String?
   updatedAt DateTime @updatedAt
   subjectRequirements PromotionSubjectRequirement[]

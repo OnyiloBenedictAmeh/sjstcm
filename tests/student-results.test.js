@@ -17,7 +17,18 @@ test("term average counts only complete present scores and reports excluded abse
 });
 
 test("term average is unavailable when no complete present subjects are eligible", () => {
-  assert.deepEqual(calculateTermAverage([{ attendance: "ABSENT", totalScore: null }]), { average: null, eligibleCount: 0, absentCount: 1, incompleteCount: 0 });
+  assert.deepEqual(calculateTermAverage([{ attendance: "ABSENT", totalScore: null }]), { average: null, eligibleCount: 0, absentCount: 1, incompleteCount: 0, reviewCount: 0, zeroCount: 0 });
+});
+
+test("versioned result policies count configured zeroes and report unresolved cases", () => {
+  const result = calculateTermAverage([
+    { sessionId:"s1",term:"FIRST",class:{id:"c1"},attendance:"PRESENT",totalScore:80,resultPolicies:{absent:"COUNT_AS_ZERO",exempt:"COUNT_AS_ZERO",incomplete:"REVIEW_REQUIRED"},exemptSubjectIds:["science"] },
+    { sessionId:"s1",term:"FIRST",class:{id:"c1"},attendance:"ABSENT",totalScore:null,resultPolicies:{absent:"COUNT_AS_ZERO",exempt:"COUNT_AS_ZERO",incomplete:"REVIEW_REQUIRED"},exemptSubjectIds:["science"] },
+    { sessionId:"s1",term:"FIRST",class:{id:"c1"},attendance:"PRESENT",totalScore:null,resultPolicies:{absent:"COUNT_AS_ZERO",exempt:"COUNT_AS_ZERO",incomplete:"REVIEW_REQUIRED"},exemptSubjectIds:["science"] }
+  ]);
+  assert.equal(result.average, 80/3);
+  assert.equal(result.zeroCount, 2);
+  assert.equal(result.reviewCount, 1);
 });
 
 test("Student Portal separates published term results from legacy AcademicRecord history", async () => {
@@ -31,7 +42,7 @@ test("Student Portal separates published term results from legacy AcademicRecord
   assert.match(html, /Legacy academic records/);
   for (const field of ["CA1 / 10", "CA2 / 10", "CA3 / 10", "CA4 / 10", "CA subtotal / 40", "Examination / 60", "Total / 100", "Grade", "Position"]) assert.ok(js.includes(field), `missing result column: ${field}`);
   assert.ok(js.includes("/api/student/results?"));
-  assert.match(js, /school has not defined how absent, exempt or incomplete subjects affect an official average/);
+  assert.match(js, /Unconfigured absent or incomplete subjects remain excluded/);
   assert.match(js, /textContent/);
   assert.doesNotMatch(js, /innerHTML/);
 });
@@ -47,6 +58,11 @@ test("official result-card printing calls the protected identity-scoped card end
   assert.match(js, /credentials: "include"/);
   assert.match(js, /response\.ok/);
   assert.match(js, /payment authorization/);
+  assert.match(js, /payload\.template/);
+  assert.match(js, /columns\.filter\(column\s*=>\s*column\.visible\)/);
+  assert.match(js, /template\.sections\|\|\[\]\)\.filter/);
+  assert.match(js, /doc\.createTextNode/);
+  assert.match(js, /popup\.print\(\)/);
   assert.match(js, /textContent/);
   assert.doesNotMatch(js, /innerHTML/);
 });
