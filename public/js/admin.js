@@ -5662,7 +5662,8 @@ function teacherEntries() {
 
 async function openTeacherRoster() {
   const assignmentId = $("#teacher-assignment-select")?.value, periodId = $("#teacher-period-select")?.value;
-  if (!assignmentId || !periodId) throw new Error("Choose an assignment and result period.");
+  if (!assignmentId) throw new Error("No primary teaching assignment is selected. Choose an available assignment or ask an Admin to create one.");
+  if (!periodId) throw new Error("No result period is selected for this assignment. Create a result period for its academic session, then try again.");
   const period = resultState.teacherPeriods.find(item => item.id === periodId);
   if (!period?.assignmentIds?.includes(assignmentId)) throw new Error("This period has no valid primary assignment for the selected class and subject.");
   if (period.closedAssignmentIds?.includes(assignmentId)) throw new Error("Results for this class and period are already published and closed.");
@@ -5671,13 +5672,25 @@ async function openTeacherRoster() {
 }
 
 function refreshTeacherPeriodOptions() {
-  const assignmentId = $("#teacher-assignment-select")?.value;
+  const assignmentSelect = $("#teacher-assignment-select");
+  if (!assignmentSelect) return;
+  if (!assignmentSelect.value) {
+    const firstAssignment = [...assignmentSelect.options].find(option => option.value);
+    if (firstAssignment) assignmentSelect.value = firstAssignment.value;
+  }
+  const assignmentId = assignmentSelect.value;
   const periods = resultState.teacherPeriods.filter(period => period.assignmentIds?.includes(assignmentId));
   const select = $("#teacher-period-select"); if (!select) return;
+  const previousPeriodId = select.value;
   select.innerHTML = `<option value="">${periods.length ? "Choose a result period" : "No periods for this assignment"}</option>${periods.map(period => {
     const isClosed = period.closedAssignmentIds?.includes(assignmentId);
     return `<option value="${escapeHTML(period.id)}" ${isClosed ? "disabled" : ""}>${escapeHTML(period.session?.name)} · ${escapeHTML(resultTermName(period.term))}${isClosed ? " · Published / closed" : ""}</option>`;
   }).join("")}`;
+  if (periods.some(period => period.id === previousPeriodId && !period.closedAssignmentIds?.includes(assignmentId))) select.value = previousPeriodId;
+  else {
+    const firstOpenPeriod = periods.find(period => !period.closedAssignmentIds?.includes(assignmentId));
+    if (firstOpenPeriod) select.value = firstOpenPeriod.id;
+  }
   select.disabled = !periods.some(period => !period.closedAssignmentIds?.includes(assignmentId));
   const status = $("#teacher-result-status");
   if (!periods.length) setElementText("#teacher-result-status", "There are no result periods for this assignment's academic session.");

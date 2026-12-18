@@ -30,6 +30,13 @@ test("Results navigation retains permission gates and has responsive shared cont
   assert.match(css, /@media \(max-width: 600px\)/);
 });
 
+test("Admin score entry binds assignments to matching sessions and selects available options", () => {
+  assert.match(js, /resultState\.teacherPeriods = resultState\.periods\.map\(period => \(\{[\s\S]*assignment\.sessionId === period\.sessionId/);
+  assert.match(js, /if \(!assignmentSelect\.value\)[\s\S]*firstAssignment\.value/);
+  assert.match(js, /if \(firstOpenPeriod\) select\.value = firstOpenPeriod\.id/);
+  assert.match(js, /No result period is selected for this assignment/);
+});
+
 test("Central School Settings navigation is Admin and SYSTEM_MANAGE gated", () => {
   assert.match(html, /data-section="settings" id="school-settings-nav-item"[^>]*hidden/);
   assert.match(html, /id="section-settings" hidden/);
