@@ -155,7 +155,6 @@ model User {
   createdArchiveItems HistoricalArchiveItem[]
   resultReviews ResultReview[]
   classResultPublications ClassResultPublication[]
-  annualReportVerifications AnnualReportVerification[]
   teachingAssignmentAudits TeachingAssignmentAudit[]
   resultSubjectExemptions ResultSubjectExemption[]
   createdResultPeriods ResultPeriod[]
@@ -584,6 +583,7 @@ model AnnualReportVerification {
   studentId String
   classId String
   sessionId String
+  sourceResultPeriodIds Json
   reportType String @default("ANNUAL") @db.VarChar(24)
   status String @default("PUBLISHED") @db.VarChar(16)
   publishedById String
@@ -603,13 +603,13 @@ model AnnualReportVerification {
 model AnnualReportVerificationAudit {
   id String @id @default(cuid())
   reportId String
-  actorUserId String
+  actorUserId String?
   action String @db.VarChar(16)
   reason String
   details Json?
   createdAt DateTime @default(now())
   report AnnualReportVerification @relation(fields: [reportId], references: [id], onDelete: Restrict)
-  actor User @relation("AnnualReportAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  actor User? @relation("AnnualReportAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
 
   @@index([reportId, createdAt])
   @@index([actorUserId, createdAt])

@@ -28,15 +28,16 @@ test("annual ranking uses competition ranking and QR encoder emits a quiet-zone 
 });
 
 test("published reference resolves to safe public details and revocation invalidates it", async t => {
-  const reports = new Map(), audits = [];
-  const reportRecord = { id: "report-1", reference: "AbCdEf0123456789abcdefghijklmnop", studentId: "student-1", classId: "class-1", sessionId: "session-1", reportType: "ANNUAL", status: "PUBLISHED", publishedAt: new Date("2026-12-18T10:00:00Z"), invalidatedAt: null };
+  const reports = new Map(), audits = []; let sourcePublished = true;
+  const reportRecord = { id: "report-1", reference: "AbCdEf0123456789abcdefghijklmnop", studentId: "student-1", classId: "class-1", sessionId: "session-1", sourceResultPeriodIds: ["period-1"], reportType: "ANNUAL", status: "PUBLISHED", publishedAt: new Date("2026-12-18T10:00:00Z"), invalidatedAt: null };
   const prisma = {
     $transaction: async callback => callback(prisma),
     annualReportVerification: {
       findUnique: async ({ where }) => { const row = [...reports.values()].find(item => where.reference ? item.reference === where.reference : item.id === where.id); return row ? { ...row, student: { studentId: "STUDENT-998877", firstName: "Ada", middleName: null, lastName: "Example" }, class: { name: "JSS 1" }, session: { name: "2026/2027" } } : null; },
       update: async ({ where, data }) => Object.assign(reports.get(where.id), data)
     },
-    annualReportVerificationAudit: { create: async ({ data }) => { audits.push(data); return data; } }
+    annualReportVerificationAudit: { create: async ({ data }) => { audits.push(data); return data; } },
+    resultPeriod: { findMany: async () => sourcePublished ? [{ id: "period-1" }] : [] }
   };
   const app = express(); app.use(express.json());
   const auth = (req, _res, next) => { req.user = { sub: "admin-1", role: "ADMIN" }; next(); };
@@ -53,11 +54,51 @@ test("published reference resolves to safe public details and revocation invalid
   for (const key of ["scores", "results", "payment", "login", "email", "phone", "address"]) assert.equal(Object.hasOwn(details, key), false);
   response = await fetch(`${origin}/api/public/report-verifications/BadReference`);
   assert.equal(response.status, 404);
-  response = await fetch(`${origin}/api/admin/annual-reports/report-1/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "Report withdrawn by school" }) });
+  sourcePublished = false;
+  response = await fetch(`${origin}/api/public/report-verifications/${reportRecord.reference}`);
+  details = await response.json();
+  assert.equal(details.currentlyValid, false, "withdrawn source results invalidate the annual report");
+  assert.equal(reports.get(reportRecord.id).status, "REVOKED");
+  assert.ok(audits.some(event => event.action === "INVALIDATED"));
+  const second = { ...reportRecord, id: "report-2", reference: "QwErTy0123456789abcdefghijklmnop", status: "PUBLISHED", invalidatedAt: null };
+  reports.set(second.id, second); sourcePublished = true;
+  response = await fetch(`${origin}/api/admin/annual-reports/report-2/revoke`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reason: "Report withdrawn by school" }) });
   assert.equal(response.status, 200);
   response = await fetch(`${origin}/api/public/report-verifications/${reportRecord.reference}`);
   details = await response.json();
   assert.equal(details.currentlyValid, false);
   assert.equal(details.publicationStatus, "REVOKED");
-  assert.equal(audits.at(-1).action, "REVOKED");
+  assert.ok(audits.some(event => event.action === "REVOKED"));
+});
+
+test("Admin publication creates a high entropy reference and live-site QR URL", async t => {
+  let saved;
+  const termRows = ["FIRST", "SECOND", "THIRD"].map((term, index) => ({ studentId: "student-1", subjectId: "math", subject: { id: "math", name: "Mathematics" }, submission: { status: "APPROVED" }, resultPeriod: { term }, attendance: "PRESENT", caScore: 35, examScore: 50, totalScore: 85 + index }));
+  const periods = ["FIRST", "SECOND", "THIRD"].map((term, index) => ({ id: `period-${index + 1}`, term, session: { name: "2026/2027" }, settingsVersion: { config: { assessment: { gradeBoundaries: boundaries } } }, publications: [{ classId: "class-1" }] }));
+  const prisma = {
+    $transaction: async callback => callback(prisma),
+    student: { findUnique: async () => ({ id: "student-1", studentId: "ST-100001", firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { name: "JSS 1" } }] }) },
+    resultPeriod: { findMany: async () => periods },
+    studentSubjectResult: { findMany: async () => termRows },
+    annualReportVerification: {
+      findFirst: async () => null,
+      create: async ({ data }) => (saved = { id: "annual-1", ...data, publishedAt: new Date("2026-12-18T10:00:00Z") }),
+      findUnique: async ({ where }) => where.reference === saved?.reference ? { ...saved, student: { studentId: "ST-100001", firstName: "Ada", middleName: null, lastName: "Example" }, class: { name: "JSS 1" }, session: { name: "2026/2027" } } : null
+    },
+    annualReportVerificationAudit: { create: async ({ data }) => data }
+  };
+  const app = express(); app.use(express.json());
+  const auth = (req, _res, next) => { req.user = { sub: "admin-1", role: "ADMIN" }; next(); };
+  const pass = (_req, _res, next) => next();
+  registerAnnualReportRoutes(app, prisma, auth, () => pass, () => pass);
+  const server = createServer(app); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const response = await fetch(`${origin}/api/admin/annual-reports/publish`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ studentId: "ST-100001", sessionId: "session-1" }) });
+  assert.equal(response.status, 201);
+  const publication = await response.json();
+  assert.match(publication.reference, /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(publication.verificationUrl, `https://sjstcm.vercel.app/verify/${publication.reference}`);
+  assert.match(publication.qrSvg, /<svg /);
+  assert.equal(publication.publicationStatus, "PUBLISHED");
 });

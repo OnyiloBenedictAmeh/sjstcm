@@ -4,6 +4,7 @@ CREATE TABLE "AnnualReportVerification" (
   "studentId" TEXT NOT NULL,
   "classId" TEXT NOT NULL,
   "sessionId" TEXT NOT NULL,
+  "sourceResultPeriodIds" JSONB NOT NULL,
   "reportType" VARCHAR(24) NOT NULL DEFAULT 'ANNUAL',
   "status" VARCHAR(16) NOT NULL DEFAULT 'PUBLISHED',
   "publishedById" TEXT NOT NULL,
@@ -16,7 +17,7 @@ CREATE TABLE "AnnualReportVerification" (
 CREATE TABLE "AnnualReportVerificationAudit" (
   "id" TEXT NOT NULL,
   "reportId" TEXT NOT NULL,
-  "actorUserId" TEXT NOT NULL,
+  "actorUserId" TEXT,
   "action" VARCHAR(16) NOT NULL,
   "reason" TEXT NOT NULL,
   "details" JSONB,

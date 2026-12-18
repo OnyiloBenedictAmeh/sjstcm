@@ -5810,6 +5810,7 @@ async function loadPhase5Sessions() {
   const sessions = await api("/api/admin/result-card/sessions");
   setSelectOptions('#result-card-payment-form [name="sessionId"]', sessions, session => session.name, "Choose session");
   setSelectOptions('#admin-result-card-form [name="sessionId"]', sessions, session => session.name, "Choose session");
+  setSelectOptions('#annual-report-publish-form [name="sessionId"]', sessions, session => session.name, "Choose session");
 }
 
 async function loadPromotionPolicy() {

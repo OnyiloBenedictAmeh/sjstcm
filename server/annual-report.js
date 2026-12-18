@@ -21,7 +21,8 @@ export function calculateAnnualReport({ termResults, subjects, gradeBoundaries, 
   });
   const recorded = rows.filter(row => row.average != null), totalMarks = recorded.length ? recorded.reduce((sum, row) => sum + row.average, 0) : null;
   const average = totalMarks == null ? null : totalMarks / recorded.length;
-  const position = average == null ? null : competitionPosition([...classTotals, { key: "__current__", average }], "__current__");
+  const ranking = classTotals.some(row => row.key === "__current__") ? classTotals : [...classTotals, { key: "__current__", average }];
+  const position = average == null ? null : competitionPosition(ranking, "__current__");
   return { rows, totalMarks, subjectsRecorded: recorded.length, average, complete: rows.length > 0 && rows.every(row => !row.incomplete), position };
 }
 

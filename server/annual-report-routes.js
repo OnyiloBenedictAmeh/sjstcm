@@ -22,8 +22,13 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
       const resultRows = await prisma.studentSubjectResult.findMany({ where: { studentId: student.id, sessionId, classId: enrollment.classId, resultPeriodId: { in: publishedPeriods.map(row => row.id) }, submission: { status: "APPROVED" } }, include: { subject: { select: { id: true, name: true } }, submission: { select: { status: true } }, resultPeriod: { select: { term: true } } } });
       const subjectMap = new Map(resultRows.map(row => [row.subjectId, row.subject]));
       const terms = resultRows.map(row => ({ ...row, term: row.resultPeriod.term, published: true, approved: row.submission.status === "APPROVED", subject: row.subject.name }));
-      const grades = periods.find(period => period.settingsVersion?.config?.assessment)?.settingsVersion.config.assessment.gradeBoundaries || [{ grade: "A", minimum: 75 }, { grade: "B", minimum: 65 }, { grade: "C", minimum: 55 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
-      const calculated = calculateAnnualReport({ termResults: terms, subjects: [...subjectMap].map(([id, subject]) => ({ id, name: subject.name })), gradeBoundaries: grades, classTotals: [] });
+      const grades = [...publishedPeriods].sort((a, b) => TERMS.indexOf(a.term) - TERMS.indexOf(b.term)).reverse().find(period => period.settingsVersion?.config?.assessment)?.settingsVersion.config.assessment.gradeBoundaries || [{ grade: "A", minimum: 75 }, { grade: "B", minimum: 65 }, { grade: "C", minimum: 55 }, { grade: "D", minimum: 45 }, { grade: "E", minimum: 40 }, { grade: "F", minimum: 0 }];
+      const classmates = await prisma.studentSubjectResult.findMany({ where: { sessionId, classId: enrollment.classId, resultPeriodId: { in: publishedPeriods.map(row => row.id) }, submission: { status: "APPROVED" } }, include: { student: { select: { id: true } }, subject: { select: { id: true, name: true } }, submission: { select: { status: true } }, resultPeriod: { select: { term: true } } } });
+      const grouped = new Map();
+      for (const row of classmates) { if (!grouped.has(row.studentId)) grouped.set(row.studentId, []); grouped.get(row.studentId).push({ ...row, term: row.resultPeriod.term, published: true, approved: row.submission.status === "APPROVED", subject: row.subject.name }); }
+      const classTotals = [...grouped].map(([key, rows]) => ({ key, average: calculateAnnualReport({ termResults: rows, subjects: [...new Map(rows.map(row => [row.subjectId, { id: row.subjectId, name: row.subject }])).values()], gradeBoundaries: grades }).average }));
+      classTotals.push({ key: "__current__", average: calculateAnnualReport({ termResults: terms, subjects: [...subjectMap].map(([id, subject]) => ({ id, name: subject.name })), gradeBoundaries: grades }).average });
+      const calculated = calculateAnnualReport({ termResults: terms, subjects: [...subjectMap].map(([id, subject]) => ({ id, name: subject.name })), gradeBoundaries: grades, classTotals });
       const reference = randomBytes(24).toString("base64url");
       const verificationUrl = `${publicSite}/verify/${reference}`;
       const result = await prisma.$transaction(async tx => {
@@ -33,11 +38,12 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
           await tx.annualReportVerificationAudit.create({ data: { reportId: prior.id, actorUserId: req.user.sub, action: "REPLACED", reason: "Replaced by a newer published annual report.", details: { replacementReference: reference } } });
           void replaced;
         }
-        const report = await tx.annualReportVerification.create({ data: { reference, studentId: student.id, classId: enrollment.classId, sessionId, reportType: "ANNUAL", status: "PUBLISHED", publishedById: req.user.sub } });
+        const report = await tx.annualReportVerification.create({ data: { reference, studentId: student.id, classId: enrollment.classId, sessionId, sourceResultPeriodIds: publishedPeriods.map(period => period.id), reportType: "ANNUAL", status: "PUBLISHED", publishedById: req.user.sub } });
         await tx.annualReportVerificationAudit.create({ data: { reportId: report.id, actorUserId: req.user.sub, action: "PUBLISHED", reason: clean(req.body?.reason) || "Annual report published.", details: { termCount: publishedPeriods.length, complete: calculated.complete } } });
         return report;
       });
-      return res.status(201).json({ id: result.id, reference, verificationUrl, qrSvg: qrSvg(verificationUrl), publicationStatus: result.status, verificationStatus: "VALID", publishedAt: result.publishedAt, schoolName: "St. Joseph's Science and Technical College", student: { studentId: student.studentId, name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ") }, class: enrollment.class.name, session: publishedPeriods[0].session.name, report: calculated, incomplete: !calculated.complete });
+      const profile = await prisma.schoolSettingsCurrent?.findUnique?.({ where: { id: "default" }, include: { version: { select: { config: true } } } });
+      return res.status(201).json({ id: result.id, reference, verificationUrl, qrSvg: qrSvg(verificationUrl), publicationStatus: result.status, verificationStatus: "VALID", publishedAt: result.publishedAt, schoolName: profile?.version?.config?.schoolProfile?.name || "St. Joseph's Science and Technical College", student: { studentId: student.studentId, name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ") }, class: enrollment.class.name, session: publishedPeriods[0].session.name, report: calculated, incomplete: !calculated.complete });
     } catch (error) { console.error("ANNUAL REPORT PUBLISH ERROR", error); return fail(res, "Unable to publish annual report.", 500); }
   });
 
@@ -60,14 +66,26 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
   });
 
   app.get("/api/public/report-verifications/:reference", async (req, res) => {
+    res.set("Cache-Control", "no-store");
     const reference = clean(req.params.reference);
     if (!/^[A-Za-z0-9_-]{32}$/.test(reference)) return fail(res, "Verification reference not found.", 404);
     try {
       const row = await prisma.annualReportVerification.findUnique({ where: { reference }, include: { student: { select: { studentId: true, firstName: true, middleName: true, lastName: true } }, class: { select: { name: true } }, session: { select: { name: true } } } });
       if (!row) return fail(res, "Verification reference not found.", 404);
-      const sources = typeof prisma.resultPeriod?.findMany === "function" ? await prisma.resultPeriod.findMany({ where: { sessionId: row.sessionId, publications: { some: { classId: row.classId } } }, select: { id: true } }) : [{ id: "publication-source" }];
-      const currentlyValid = row.status === "PUBLISHED" && !row.invalidatedAt && sources.length > 0;
-      return res.json({ authentic: currentlyValid, currentlyValid, schoolName: "St. Joseph's Science and Technical College", studentName: [row.student.firstName, row.student.middleName, row.student.lastName].filter(Boolean).join(" "), maskedStudentId: maskStudentId(row.student.studentId), class: row.class.name, session: row.session.name, reportType: row.reportType, publicationStatus: row.status, verificationStatus: currentlyValid ? "VALID" : row.status !== "PUBLISHED" ? row.status : "INVALID", publishedAt: row.publishedAt, verifiedAt: new Date().toISOString() });
+      const expectedSources = Array.isArray(row.sourceResultPeriodIds) ? row.sourceResultPeriodIds : null;
+      const sources = typeof prisma.resultPeriod?.findMany === "function" ? await prisma.resultPeriod.findMany({ where: { sessionId: row.sessionId, ...(expectedSources ? { id: { in: expectedSources } } : {}), publications: { some: { classId: row.classId } } }, select: { id: true } }) : [{ id: "publication-source" }];
+      const sourceWithdrawn = sources.length === 0 || (expectedSources && sources.length !== expectedSources.length);
+      if (sourceWithdrawn && row.status === "PUBLISHED" && typeof prisma.$transaction === "function") {
+        await prisma.$transaction(async tx => {
+          const changed = await tx.annualReportVerification.update({ where: { id: row.id }, data: { status: "REVOKED", invalidatedAt: new Date(), invalidationReason: "A source term publication was withdrawn." } });
+          await tx.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action: "INVALIDATED", reason: "A source term publication was withdrawn." } });
+          Object.assign(row, changed);
+        });
+      }
+      const currentlyValid = row.status === "PUBLISHED" && !row.invalidatedAt && !sourceWithdrawn;
+      const profile = await prisma.schoolSettingsCurrent?.findUnique?.({ where: { id: "default" }, include: { version: { select: { config: true } } } });
+      await prisma.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action: currentlyValid ? "VERIFIED" : "CHECKED_INVALID", reason: "Public report verification check." } });
+      return res.json({ authentic: currentlyValid, currentlyValid, schoolName: profile?.version?.config?.schoolProfile?.name || "St. Joseph's Science and Technical College", studentName: [row.student.firstName, row.student.middleName, row.student.lastName].filter(Boolean).join(" "), maskedStudentId: maskStudentId(row.student.studentId), class: row.class.name, session: row.session.name, reportType: row.reportType, publicationStatus: row.status, verificationStatus: currentlyValid ? "VALID" : row.status !== "PUBLISHED" ? row.status : "INVALID", publishedAt: row.publishedAt, verifiedAt: new Date().toISOString() });
     } catch { return fail(res, "Unable to verify this report right now.", 500); }
   });
 
