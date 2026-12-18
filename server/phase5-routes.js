@@ -1,4 +1,5 @@
 import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+import { registerAnnualReportRoutes } from "./annual-report-routes.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
@@ -16,6 +17,7 @@ export function assessPromotion({ results, requiredSubjectIds, subjectRequiremen
 }
 
 export function registerPhase5Routes(app, prisma, auth, allow, requirePermission) {
+  registerAnnualReportRoutes(app, prisma, auth, allow, requirePermission);
   const configForPeriod = async period => {
     if (period?.settingsVersionId && prisma.schoolSettingsVersion) {
       const version = await prisma.schoolSettingsVersion.findUnique({ where: { id: period.settingsVersionId }, select: { config: true } });

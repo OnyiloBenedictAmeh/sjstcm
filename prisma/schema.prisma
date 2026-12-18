@@ -155,10 +155,13 @@ model User {
   createdArchiveItems HistoricalArchiveItem[]
   resultReviews ResultReview[]
   classResultPublications ClassResultPublication[]
+  annualReportVerifications AnnualReportVerification[]
   teachingAssignmentAudits TeachingAssignmentAudit[]
   resultSubjectExemptions ResultSubjectExemption[]
   createdResultPeriods ResultPeriod[]
   emailVerificationTokens EmailVerificationToken[]
+  publishedAnnualReports AnnualReportVerification[] @relation("AnnualReportPublisher")
+  annualReportAudits AnnualReportVerificationAudit[] @relation("AnnualReportAuditActor")
   pendingStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationRequester")
   reviewedStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationReviewer")
 }
@@ -197,6 +200,7 @@ model Student {
   pendingRegistrations PendingStudentRegistration[] @relation("PendingRegistrationResolvedStudent")
   alumni         Alumni?
   resultCardPayments ResultCardPayment[]
+  annualReportVerifications AnnualReportVerification[]
   promotionDecisions PromotionDecision[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
@@ -217,6 +221,7 @@ model Class {
   teachingAssignments TeachingAssignment[]
   resultSubmissions ResultSubmission[]
   classResultPublications ClassResultPublication[]
+  annualReportVerifications AnnualReportVerification[]
   resultSubjectRequirements ClassSubjectRequirement[]
   formMasterAssignments FormMasterAssignment[]
   pendingStudentRegistrations PendingStudentRegistration[]
@@ -239,6 +244,7 @@ model Session {
   formMasterAssignments FormMasterAssignment[]
   pendingStudentRegistrations PendingStudentRegistration[]
   resultCardPayments ResultCardPayment[]
+  annualReportVerifications AnnualReportVerification[]
   promotionDecisionsFrom PromotionDecision[] @relation("PromotionSourceSession")
   promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetSession")
 }
@@ -570,6 +576,43 @@ model ClassResultPublication {
 
   @@unique([resultPeriodId, classId])
   @@index([classId, publishedAt])
+}
+
+model AnnualReportVerification {
+  id String @id @default(cuid())
+  reference String @unique @db.VarChar(32)
+  studentId String
+  classId String
+  sessionId String
+  reportType String @default("ANNUAL") @db.VarChar(24)
+  status String @default("PUBLISHED") @db.VarChar(16)
+  publishedById String
+  publishedAt DateTime @default(now())
+  invalidatedAt DateTime?
+  invalidationReason String?
+  createdAt DateTime @default(now())
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  class Class @relation(fields: [classId], references: [id], onDelete: Restrict)
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  publishedBy User @relation("AnnualReportPublisher", fields: [publishedById], references: [id], onDelete: Restrict)
+  audits AnnualReportVerificationAudit[]
+
+  @@index([studentId, sessionId, status])
+}
+
+model AnnualReportVerificationAudit {
+  id String @id @default(cuid())
+  reportId String
+  actorUserId String
+  action String @db.VarChar(16)
+  reason String
+  details Json?
+  createdAt DateTime @default(now())
+  report AnnualReportVerification @relation(fields: [reportId], references: [id], onDelete: Restrict)
+  actor User @relation("AnnualReportAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([reportId, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model ResultSubjectExemption {
