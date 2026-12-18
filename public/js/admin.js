@@ -5613,7 +5613,7 @@ async function loadResultAssignments() {
   setSelectOptions('#result-assignment-form [name="staffProfileId"]', profiles, item => item.fullName);
   const host = $("#result-assignment-list");
   if (host) host.innerHTML = assignments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Class</th><th>Subject</th><th>Session</th><th>Teacher</th><th>Result-entry teacher</th><th></th></tr></thead><tbody>${assignments.map(a => `<tr><td>${escapeHTML(a.class?.name)}</td><td>${escapeHTML(a.subject?.name)}</td><td>${escapeHTML(a.session?.name)}</td><td>${escapeHTML(a.staffProfile?.fullName)}</td><td><span class="result-status ${a.isPrimary ? "approved" : "draft"}">${a.isPrimary ? "Primary" : "Supporting"}</span></td><td>${a.isPrimary ? "" : `<button class="button secondary" data-primary-assignment="${escapeHTML(a.id)}" type="button">Make primary</button>`}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No teaching assignments found.</p>';
-  if (currentUser?.role === "ADMIN") setSelectOptions("#teacher-assignment-select", assignments.filter(a => a.isPrimary), a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment");
+  if (currentUser?.role === "ADMIN") setSelectOptions("#teacher-assignment-select", assignments.filter(a => a.isPrimary && a.subject?.isActive), a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment");
 }
 
 function renderTeacherRoster(data) {
@@ -5858,7 +5858,18 @@ async function initializeResultData() {
     await Promise.all([loadResultPeriods(), loadResultAssignments()]);
     await loadResultRequirements();
   }
-  if (canEntry) jobs.push(Promise.all([api("/api/teacher/results/assignments"), api("/api/teacher/results/periods")]).then(([assignments, periods]) => { resultState.assignments = assignments; resultState.teacherPeriods = periods; setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment"); refreshTeacherPeriodOptions(); if (!assignments.length) setMessage("#teacher-result-status", "No current primary teaching assignments are available for result entry.", "error"); }));
+  if (canEntry && currentUser?.role === "ADMIN") {
+    const assignments = resultState.assignments.filter(a => a.isPrimary && a.subject?.isActive);
+    resultState.teacherPeriods = resultState.periods.map(period => ({
+      ...period,
+      assignmentIds: assignments.filter(assignment => assignment.sessionId === period.sessionId).map(assignment => assignment.id),
+      closedAssignmentIds: []
+    }));
+    setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment");
+    refreshTeacherPeriodOptions();
+    if (!assignments.length) setMessage("#teacher-result-status", "No current primary teaching assignments are available for result entry.", "error");
+    else if (!resultState.teacherPeriods.some(period => period.assignmentIds.length)) setMessage("#teacher-result-status", "No result periods exist for the sessions in these assignments. Create a period in Results → Dashboard.", "error");
+  } else if (canEntry) jobs.push(Promise.all([api("/api/teacher/results/assignments"), api("/api/teacher/results/periods")]).then(([assignments, periods]) => { resultState.assignments = assignments; resultState.teacherPeriods = periods; setSelectOptions("#teacher-assignment-select", assignments, a => `${a.class?.name} · ${a.subject?.name} · ${a.session?.name}`, "Choose assignment"); refreshTeacherPeriodOptions(); if (!assignments.length) setMessage("#teacher-result-status", "No current primary teaching assignments are available for result entry.", "error"); else if (!periods.length) setMessage("#teacher-result-status", "No result periods exist for the sessions in these assignments. Contact an Admin to create one.", "error"); }));
   if (resultCanReview()) jobs.push(loadResultReview(), loadPublicationControls());
   if (resultCanReview() || resultCanManage()) jobs.push(loadBroadsheetClasses());
   await Promise.all(jobs);

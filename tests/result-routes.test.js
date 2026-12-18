@@ -250,6 +250,7 @@ test("Admin can enter results for a current primary teaching assignment", async 
   const primary = await assign("staff1", math.id);
   const supporting = await assign("staff2", math.id, false);
   const period = await createPeriod();
+  db.staffProfile.find(profile => profile.id === "staff1").employmentStatus = "FORMER";
 
   const assignments = await call("/api/teacher/results/assignments", "admin");
   assert.equal(assignments.status, 200);

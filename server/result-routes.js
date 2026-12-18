@@ -53,13 +53,10 @@ async function periodAssessmentPolicy(prisma, period) {
 
 async function staffAssignment(prisma, userId, assignmentId, isAdmin = false) {
   if (isAdmin) {
-    const assignment = await prisma.teachingAssignment.findFirst({
+    return prisma.teachingAssignment.findFirst({
       where: { id: assignmentId, isPrimary: true },
       include: { class: true, subject: true, session: true }
     });
-    if (!assignment) return null;
-    const profile = await prisma.staffProfile.findUnique({ where: { id: assignment.staffProfileId }, select: { employmentStatus: true } });
-    return profile?.employmentStatus === "CURRENT" ? assignment : null;
   }
   const profile = await prisma.staffProfile.findUnique({ where: { userId }, select: { id: true, employmentStatus: true } });
   if (!profile || profile.employmentStatus !== "CURRENT") return null;
@@ -184,7 +181,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
   app.get("/api/admin/results/assignments", ...admin, async (req, res) => {
     const where = {};
     for (const key of ["classId", "subjectId", "sessionId"]) if (req.query[key]) where[key] = req.query[key];
-    try { return res.json(await prisma.teachingAssignment.findMany({ where, include: { staffProfile: { select: { id: true, fullName: true } }, class: true, subject: true, session: true }, orderBy: [{ class: { name: "asc" } }, { subject: { name: "asc" } }, { isPrimary: "desc" }] })); }
+    try { return res.json(await prisma.teachingAssignment.findMany({ where, include: { staffProfile: { select: { id: true, fullName: true, employmentStatus: true } }, class: true, subject: true, session: true }, orderBy: [{ class: { name: "asc" } }, { subject: { name: "asc" } }, { isPrimary: "desc" }] })); }
     catch (error) { return fail(res, error, "TEACHING ASSIGNMENT LIST ERROR"); }
   });
 
@@ -255,7 +252,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
   app.get("/api/teacher/results/assignments", ...teacherResultEntry, async (req, res) => {
     try {
       const currentProfiles = req.user.role === "ADMIN"
-        ? await prisma.staffProfile.findMany({ where: { employmentStatus: "CURRENT" }, select: { id: true } })
+        ? await prisma.staffProfile.findMany({ select: { id: true } })
         : [await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } })].filter(profile => profile?.employmentStatus === "CURRENT");
       if (!currentProfiles.length) return req.user.role === "ADMIN" ? res.json([]) : bad(res, "A current staff profile is required for result entry.", 403);
       return res.json(await prisma.teachingAssignment.findMany({ where: { staffProfileId: { in: currentProfiles.map(profile => profile.id) }, isPrimary: true }, include: { class: true, subject: true, session: true }, orderBy: [{ session: { name: "desc" } }, { class: { name: "asc" } }, { subject: { name: "asc" } }] }));
@@ -265,7 +262,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
   app.get("/api/teacher/results/periods", ...teacherResultEntry, async (req, res) => {
     try {
       const currentProfiles = req.user.role === "ADMIN"
-        ? await prisma.staffProfile.findMany({ where: { employmentStatus: "CURRENT" }, select: { id: true } })
+        ? await prisma.staffProfile.findMany({ select: { id: true } })
         : [await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } })].filter(profile => profile?.employmentStatus === "CURRENT");
       if (!currentProfiles.length) return req.user.role === "ADMIN" ? res.json([]) : bad(res, "A current staff profile is required for result entry.", 403);
       const assignments = await prisma.teachingAssignment.findMany({
