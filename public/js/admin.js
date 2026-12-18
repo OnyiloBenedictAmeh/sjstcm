@@ -5595,6 +5595,7 @@ async function loadResultPeriods() {
 async function loadResultRequirements(classId) {
   const host = $("#result-requirements-checks"); if (!host) return;
   if (!resultState.subjects.length) resultState.subjects = await api("/api/admin/results/subjects");
+  setSelectOptions('#result-assignment-form [name="subjectId"]', resultState.subjects.filter(subject => subject.isActive), subject => subject.name, "Choose subject");
   const subjectList = $("#result-subject-list");
   if (subjectList) subjectList.innerHTML = resultState.subjects.length ? `<ul class="result-subject-list">${resultState.subjects.map(s => `<li><span>${escapeHTML(s.name)}${s.code ? ` · ${escapeHTML(s.code)}` : ""}</span><span class="result-status ${s.isActive ? "approved" : "draft"}">${s.isActive ? "Active" : "Inactive"}</span></li>`).join("")}</ul>` : '<p class="empty-state">No subjects are configured.</p>';
   let selected = new Set();
