@@ -128,12 +128,29 @@ enum PromotionDecisionAction {
   DEFER
 }
 
+enum AccountAuditAction {
+  ACCOUNT_CREATED
+  ACCOUNT_LINKED
+  PASSWORD_RESET
+  PASSWORD_CHANGED
+  ACTIVATED
+  DEACTIVATED
+}
+
+enum SubjectRegistrationStatus {
+  REGISTERED
+  DROPPED
+}
+
 model User {
   id           String   @id @default(cuid())
-  email        String   @unique
+  email        String?  @unique
+  username     String?  @unique
   passwordHash String
   emailVerifiedAt DateTime?
   role         UserRole
+  isActive     Boolean  @default(true)
+  mustChangePassword Boolean @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   student      Student?
@@ -163,6 +180,26 @@ model User {
   annualReportAudits AnnualReportVerificationAudit[] @relation("AnnualReportAuditActor")
   pendingStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationRequester")
   reviewedStudentRequests PendingStudentRegistration[] @relation("PendingRegistrationReviewer")
+  accountAuditTargets AccountAudit[] @relation("AccountAuditTarget")
+  accountAuditEvents AccountAudit[] @relation("AccountAuditActor")
+  assignedStudentDepartments StudentDepartmentAssignment[] @relation("StudentDepartmentAssigner")
+  departmentAssignmentAuditEvents StudentDepartmentAssignmentAudit[] @relation("StudentDepartmentAuditActor")
+  createdSubjectRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationCreator")
+  subjectRegistrationAuditEvents StudentSubjectRegistrationAudit[] @relation("SubjectRegistrationAuditActor")
+}
+
+model AccountAudit {
+  id           String            @id @default(cuid())
+  targetUserId String
+  actorUserId  String
+  action       AccountAuditAction
+  reason       String?
+  createdAt    DateTime          @default(now())
+  targetUser   User              @relation("AccountAuditTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  actor        User              @relation("AccountAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([targetUserId, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model EmailVerificationToken {
@@ -263,6 +300,82 @@ model Enrollment {
   results StudentSubjectResult[]
   promotionDecisionsFrom PromotionDecision[] @relation("PromotionSourceEnrollment")
   promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetEnrollment")
+  departmentAssignments StudentDepartmentAssignment[]
+  subjectRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationEnrollment")
+}
+
+model StudentDepartmentAssignment {
+  id               String   @id @default(cuid())
+  enrollmentId     String
+  term             AcademicTerm
+  departmentId     String
+  assignedByUserId String
+  reason           String?
+  createdAt        DateTime @default(now())
+  enrollment       Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  department       Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  assignedBy       User       @relation("StudentDepartmentAssigner", fields: [assignedByUserId], references: [id], onDelete: Restrict)
+  auditHistory     StudentDepartmentAssignmentAudit[]
+  subjectRegistrations StudentSubjectRegistration[]
+
+  @@unique([enrollmentId, term])
+  @@unique([enrollmentId, term, departmentId])
+  @@index([departmentId, term])
+}
+
+model StudentDepartmentAssignmentAudit {
+  id                 String   @id @default(cuid())
+  assignmentId       String
+  previousDepartmentId String?
+  newDepartmentId   String
+  actorUserId        String
+  reason             String
+  createdAt          DateTime @default(now())
+  assignment         StudentDepartmentAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  previousDepartment Department? @relation("PreviousAssignedDepartment", fields: [previousDepartmentId], references: [id], onDelete: Restrict)
+  newDepartment      Department @relation("NewAssignedDepartment", fields: [newDepartmentId], references: [id], onDelete: Restrict)
+  actor              User @relation("StudentDepartmentAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([assignmentId, createdAt])
+}
+
+model StudentSubjectRegistration {
+  id                 String   @id @default(cuid())
+  enrollmentId       String
+  studentId          String
+  classId            String
+  sessionId          String
+  term               AcademicTerm
+  subjectId          String
+  departmentId       String?
+  scopeKey           String
+  status             SubjectRegistrationStatus @default(REGISTERED)
+  registeredByUserId String
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  enrollment         Enrollment @relation("SubjectRegistrationEnrollment", fields: [enrollmentId, studentId, classId, sessionId], references: [id, studentId, classId, sessionId], onDelete: Restrict)
+  subject            Subject @relation("SubjectStudentRegistrations", fields: [subjectId], references: [id], onDelete: Restrict)
+  requirement        ClassSubjectRequirement @relation("SubjectRegistrationRequirement", fields: [classId, sessionId, subjectId, scopeKey], references: [classId, sessionId, subjectId, scopeKey], onDelete: Restrict)
+  departmentAssignment StudentDepartmentAssignment? @relation(fields: [enrollmentId, term, departmentId], references: [enrollmentId, term, departmentId], onDelete: Restrict)
+  registeredBy       User @relation("SubjectRegistrationCreator", fields: [registeredByUserId], references: [id], onDelete: Restrict)
+  auditHistory       StudentSubjectRegistrationAudit[]
+
+  @@unique([enrollmentId, term, subjectId])
+  @@index([classId, sessionId, term, scopeKey, status])
+}
+
+model StudentSubjectRegistrationAudit {
+  id               String   @id @default(cuid())
+  registrationId   String
+  previousStatus   SubjectRegistrationStatus?
+  newStatus        SubjectRegistrationStatus
+  actorUserId      String
+  reason           String?
+  createdAt        DateTime @default(now())
+  registration     StudentSubjectRegistration @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  actor            User @relation("SubjectRegistrationAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([registrationId, createdAt])
 }
 
 model ResultCardSettings {
@@ -432,6 +545,7 @@ model Subject {
   submissions ResultSubmission[]
   results     StudentSubjectResult[]
   subjectRequirements ClassSubjectRequirement[]
+  studentRegistrations StudentSubjectRegistration[] @relation("SubjectStudentRegistrations")
 }
 
 model TeachingAssignment {
@@ -462,14 +576,21 @@ model ClassSubjectRequirement {
   classId   String
   sessionId String
   subjectId String
+  term      AcademicTerm?
+  departmentId String?
+  scopeKey  String   @default("LEGACY")
   createdAt DateTime @default(now())
   class     Class    @relation(fields: [classId], references: [id], onDelete: Restrict)
   session   Session  @relation(fields: [sessionId], references: [id], onDelete: Restrict)
   subject   Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   exemptions ResultSubjectExemption[]
+  studentRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationRequirement")
 
-  @@unique([classId, sessionId, subjectId])
+  @@unique([classId, sessionId, subjectId, scopeKey])
   @@index([sessionId, classId])
+  @@index([classId, sessionId, term])
+  @@index([departmentId])
 }
 
 model ResultPeriod {
@@ -966,6 +1087,10 @@ model Department {
   imageUrl    String?
   createdAt   DateTime @default(now())
   staffAppointments StaffAppointment[]
+  subjectRequirements ClassSubjectRequirement[]
+  studentDepartmentAssignments StudentDepartmentAssignment[]
+  previousDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("PreviousAssignedDepartment")
+  newDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("NewAssignedDepartment")
 }
 
 model Message {

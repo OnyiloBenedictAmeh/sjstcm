@@ -245,6 +245,34 @@ test("teacher result endpoints require current authorized primary staff", async 
   }
 });
 
+test("Admin can enter results for a current primary teaching assignment", async () => {
+  const math = await createSubject("Mathematics");
+  const primary = await assign("staff1", math.id);
+  const supporting = await assign("staff2", math.id, false);
+  const period = await createPeriod();
+
+  const assignments = await call("/api/teacher/results/assignments", "admin");
+  assert.equal(assignments.status, 200);
+  assert.deepEqual((await json(assignments)).map(row => row.id), [primary.id]);
+
+  const periods = await call("/api/teacher/results/periods", "admin");
+  assert.equal(periods.status, 200);
+  assert.deepEqual((await json(periods))[0].assignmentIds, [primary.id]);
+  assert.equal((await call(`/api/teacher/results/assignments/${supporting.id}/periods/${period.id}/roster`, "admin")).status, 403);
+
+  const roster = await call(`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/roster`, "admin");
+  assert.equal(roster.status, 200);
+  const draft = await call(`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/draft`, "admin", "PUT", { entries: [
+    { enrollmentId: "enroll1", ca1Score: 8, ca2Score: 9, ca3Score: 10, ca4Score: 9, examScore: 55 },
+    { enrollmentId: "enroll2", attendance: "ABSENT" }
+  ] });
+  assert.equal(draft.status, 200);
+  assert.equal(db.studentSubjectResult.find(row => row.enrollmentId === "enroll1").totalScore, 91);
+  const submitted = await call(`/api/teacher/results/assignments/${primary.id}/periods/${period.id}/submit`, "admin", "POST");
+  assert.equal(submitted.status, 200);
+  assert.equal(db.resultSubmission[0].status, "SUBMITTED");
+});
+
 test("result-entry teachers can list only periods for their current primary active assignments", async () => {
   const math = await createSubject("Mathematics");
   const science = await createSubject("Science");
