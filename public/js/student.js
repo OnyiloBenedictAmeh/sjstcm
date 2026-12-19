@@ -79,6 +79,11 @@ async function load() {
     const me =
       await authResponse.json();
 
+    if (me.mustChangePassword) {
+      window.location.replace("/account/change-password.html");
+      return;
+    }
+
 
     // --------------------------------------------------------
     // ROLE CHECK

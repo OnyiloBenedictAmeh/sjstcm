@@ -27,6 +27,8 @@ import { registerPhase5Routes } from "./phase5-routes.js";
 import { registerSchoolSettingsRoutes } from "./settings-routes.js";
 import { registerPublicDirectoryRoutes } from "./public-directory-routes.js";
 import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEmailVerificationRoutes } from "./email-verification.js";
+import { createAuthMiddleware } from "./session-auth.js";
+import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 
 
 // ============================================================
@@ -457,7 +459,8 @@ function sign(user) {
     {
       sub: user.id,
       role: user.role,
-      email: user.email
+      email: user.email,
+      sessionVersion: user.sessionVersion ?? 0
     },
 
     process.env.JWT_SECRET,
@@ -471,42 +474,7 @@ function sign(user) {
 }
 
 
-function auth(req, res, next) {
-
-  res.set("Cache-Control", "private, no-store");
-
-  const token =
-    req.cookies.school_token;
-
-
-  if (!token) {
-
-    return res.status(401).json({
-      error: "Authentication required"
-    });
-
-  }
-
-
-  try {
-
-    req.user =
-      jwt.verify(
-        token,
-        process.env.JWT_SECRET
-      );
-
-    next();
-
-  } catch {
-
-    return res.status(401).json({
-      error: "Invalid or expired session"
-    });
-
-  }
-
-}
+const auth = createAuthMiddleware(prisma);
 
 
 const allow =
@@ -571,6 +539,7 @@ async function getCurrentPermissions(userId) {
 const requirePermission = (...requiredPermissions) =>
   async (req, res, next) => {
     if (req.user.role === "ADMIN") return next();
+    if (req.user.role === "STUDENT") return res.status(403).json({ error: "FORBIDDEN", message: "Student accounts cannot access staff or admin functions." });
 
     try {
       const granted = await getCurrentPermissions(req.user.sub);
@@ -596,6 +565,7 @@ const requirePermission = (...requiredPermissions) =>
 const requireAnyPermission = (...requiredPermissions) =>
   async (req, res, next) => {
     if (req.user.role === "ADMIN") return next();
+    if (req.user.role === "STUDENT") return res.status(403).json({ error: "FORBIDDEN", message: "Student accounts cannot access staff or admin functions." });
     try {
       const granted = await getCurrentPermissions(req.user.sub);
       if (requiredPermissions.some(permission => granted.includes(permission))) return next();
@@ -618,6 +588,7 @@ registerContentRoutes(app, prisma, auth, requirePermission, {
   blobTokenFor
 });
 registerMainAdminRoutes(app, prisma, auth, requirePermission, getCurrentPermissions);
+registerAccountRoutes(app, prisma, auth, requirePermission, { sign });
 registerResultRoutes(app, prisma, auth, allow, requirePermission);
 registerFormMasterRoutes(app, prisma, auth, allow, requirePermission);
 registerPhase5Routes(app, prisma, auth, allow, requirePermission);
@@ -706,36 +677,29 @@ app.post(
 
     try {
 
-      const {
-        email,
-        password
-      } = req.body;
+      const identifier = String(req.body?.identifier ?? req.body?.email ?? "").trim();
+      const password = req.body?.password;
 
       if (typeof password === "string" && password) {
         sensitiveLoginValues.push(password);
       }
 
 
-      if (!email || !password) {
+      if (!identifier || !password) {
 
         return res.status(400).json({
           error:
-            "Email and password are required."
+            "Username or email and password are required."
         });
 
       }
 
 
       loginStage = "database lookup";
-      const user =
-        await prisma.user.findUnique({
-
-          where: {
-            email:
-              email.trim().toLowerCase()
-          }
-
-        });
+      const normalizedEmail = identifier.toLowerCase();
+      const user = await prisma.user.findFirst({
+        where: { OR: [{ email: normalizedEmail }, { username: identifier }] }
+      });
 
       if (typeof user?.passwordHash === "string" && user.passwordHash) {
         sensitiveLoginValues.push(user.passwordHash);
@@ -759,6 +723,8 @@ app.post(
         });
 
       }
+
+      if (user.isActive === false) return res.status(403).json({ error: "This account is inactive. Contact the school administrator." });
 
       if (loginRequiresVerifiedEmail(user)) {
         return res.status(403).json({ error: "Verify your email before signing in. You can request another verification link from this page." });
@@ -810,7 +776,9 @@ app.post(
 
         id: user.id,
         email: user.email,
-        role: user.role
+        username: user.username,
+        role: user.role,
+        mustChangePassword: user.mustChangePassword === true
 
       });
 
@@ -895,7 +863,10 @@ app.get(
         select: {
           id: true,
           email: true,
+          username: true,
           role: true,
+          isActive: true,
+          mustChangePassword: true,
           createdAt: true,
           staffProfile: { select: { fullName: true } },
           student: {
@@ -1751,6 +1722,7 @@ app.get(
           where,
           select: {
             id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true,
+            user: { select: { id: true, username: true, email: true, role: true, isActive: true, mustChangePassword: true, createdAt: true } },
             enrollments: {
               select: {
                 id: true, status: true, class: { select: { id: true, name: true } },
@@ -1830,7 +1802,8 @@ app.post(
           address,
           status,
           classId,
-          sessionId
+          sessionId,
+          provisionPortalAccount
         } = req.body;
 
 
@@ -1859,6 +1832,11 @@ app.post(
         if (Boolean(classId) !== Boolean(sessionId)) {
           deleteUploadedFile(req.file?.path);
           return res.status(400).json({ error: "Choose both a class and an academic session for the initial enrollment, or leave both unselected." });
+        }
+
+        if (provisionPortalAccount != null && !["true", "false", true, false].includes(provisionPortalAccount)) {
+          deleteUploadedFile(req.file?.path);
+          return res.status(400).json({ error: "Portal account option is invalid." });
         }
 
         if (!(["ACTIVE", "GRADUATED", "ALUMNI", "INACTIVE"].includes(status || "ACTIVE"))) {
@@ -1933,7 +1911,7 @@ app.post(
         // CREATE STUDENT
         // ------------------------------------------------------
 
-        const student =
+        const createdRecord =
           await prisma.$transaction(
             async tx => {
 
@@ -2014,8 +1992,12 @@ app.post(
 
               }
 
+              const account = provisionPortalAccount === true || provisionPortalAccount === "true"
+                ? await provisionStudentPortalAccount(tx, created, req.user.sub, bcrypt)
+                : null;
 
-              return tx.student.findUnique({
+
+              const studentRecord = await tx.student.findUnique({
 
                 where: {
                   id:
@@ -2040,15 +2022,16 @@ app.post(
                 }
 
               });
+              return { student: studentRecord, initialCredentials: account?.credentials || null };
 
             }
           );
 
         databaseCommitted = true;
 
-        res.status(201).json(
-          student
-        );
+        res.status(201).json(createdRecord.initialCredentials
+          ? { ...createdRecord.student, initialCredentials: createdRecord.initialCredentials }
+          : createdRecord.student);
 
 
       } catch (error) {
@@ -2076,6 +2059,8 @@ app.post(
           });
 
         }
+
+        if (["ACCOUNT_EXISTS", "ACCOUNT_LINKED", "USERNAME_CONFLICT"].includes(error.code)) return res.status(409).json({ error: error.message });
 
 
         if (

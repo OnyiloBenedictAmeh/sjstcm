@@ -17,6 +17,7 @@ async function redirectIfAuthenticated() {
     const response = await fetch("/api/auth/me", { credentials: "include", cache: "no-store" });
     if (!response.ok) return;
     const user = await response.json();
+    if (user.mustChangePassword) { window.location.replace("/account/change-password.html"); return; }
     const destination = user.role === "ADMIN" || user.role === "STAFF"
       ? "admin/"
       : user.role === "STUDENT"
@@ -125,11 +126,7 @@ form?.addEventListener(
         );
 
 
-      const email =
-        String(
-          data.email || ""
-        ).trim()
-        .toLowerCase();
+      const identifier = String(data.email || "").trim();
 
 
       const password =
@@ -142,10 +139,10 @@ form?.addEventListener(
       // VALIDATION
       // ------------------------------------------------------
 
-      if (!email) {
+      if (!identifier) {
 
         throw new Error(
-          "Please enter your email address."
+          "Please enter your username or email address."
         );
 
       }
@@ -181,7 +178,7 @@ form?.addEventListener(
 
             body:
               JSON.stringify({
-                email,
+                identifier,
                 password
               })
 
@@ -223,6 +220,11 @@ form?.addEventListener(
           "Login failed. Please check your details."
         );
 
+      }
+
+      if (result.mustChangePassword) {
+        window.location.replace("/account/change-password.html");
+        return;
       }
 
 

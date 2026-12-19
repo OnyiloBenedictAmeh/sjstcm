@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import rateLimit from "express-rate-limit";
 import { calculateAnnualReport } from "./annual-report.js";
 import { qrSvg } from "./qr-code.js";
 
@@ -8,7 +9,14 @@ const publicSite = "https://sjstcm.vercel.app";
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
 const maskStudentId = value => value.length <= 3 ? "•••" : `${"•".repeat(Math.min(8, value.length - 3))}${value.slice(-3)}`;
 
-export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePermission) {
+export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePermission, options = {}) {
+  const publicVerificationLimiter = rateLimit({
+    windowMs: options.publicVerificationWindowMs || 15 * 60 * 1000,
+    limit: options.publicVerificationLimit || 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => fail(res, "Too many verification checks. Try again later.", 429)
+  });
   app.post("/api/admin/annual-reports/publish", auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE"), async (req, res) => {
     const studentCode = clean(req.body?.studentId), sessionId = clean(req.body?.sessionId);
     if (!studentCode || !sessionId) return fail(res, "Student ID and academic session are required.");
@@ -66,7 +74,7 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
     } catch { return fail(res, "Unable to revoke annual report.", 500); }
   });
 
-  app.get("/api/public/report-verifications/:reference", async (req, res) => {
+  app.get("/api/public/report-verifications/:reference", publicVerificationLimiter, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const reference = clean(req.params.reference);
     if (!/^[A-Za-z0-9_-]{32}$/.test(reference)) return fail(res, "Verification reference not found.", 404);
@@ -85,7 +93,10 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
       }
       const currentlyValid = row.status === "PUBLISHED" && !row.invalidatedAt && !sourceWithdrawn;
       const profile = await prisma.schoolSettingsCurrent?.findUnique?.({ where: { id: "default" }, include: { version: { select: { config: true } } } });
-      await prisma.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action: currentlyValid ? "VERIFIED" : "CHECKED_INVALID", reason: "Public report verification check." } });
+      const action = currentlyValid ? "VERIFIED" : "CHECKED_INVALID";
+      const now = new Date(), windowStart = new Date(Math.floor(now.getTime() / (15 * 60 * 1000)) * (15 * 60 * 1000)), windowEnd = new Date(windowStart.getTime() + 15 * 60 * 1000);
+      const priorCheck = await prisma.annualReportVerificationAudit.findFirst?.({ where: { reportId: row.id, actorUserId: null, action, createdAt: { gte: windowStart, lt: windowEnd } }, select: { id: true } });
+      if (!priorCheck) await prisma.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action, reason: "Public report verification check (one audit event per report and 15-minute window).", details: { windowStart: windowStart.toISOString(), aggregated: true } } });
       return res.json({ authentic: currentlyValid, currentlyValid, schoolName: profile?.version?.config?.schoolProfile?.name || "St. Joseph's Science and Technical College", studentName: [row.student.firstName, row.student.middleName, row.student.lastName].filter(Boolean).join(" "), maskedStudentId: maskStudentId(row.student.studentId), class: row.class.name, session: row.session.name, reportType: row.reportType, publicationStatus: row.status, verificationStatus: currentlyValid ? "VALID" : row.status !== "PUBLISHED" ? row.status : "INVALID", publishedAt: row.publishedAt, verifiedAt: new Date().toISOString() });
     } catch { return fail(res, "Unable to verify this report right now.", 500); }
   });

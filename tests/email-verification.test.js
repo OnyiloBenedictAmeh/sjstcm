@@ -84,4 +84,5 @@ test("unverified accounts are denied sign-in while migrated verified accounts re
   assert.equal(loginRequiresVerifiedEmail({ emailVerifiedAt: null }), true);
   assert.equal(loginRequiresVerifiedEmail({ emailVerifiedAt: new Date() }), false);
   assert.equal(loginRequiresVerifiedEmail(undefined), true);
+  assert.equal(loginRequiresVerifiedEmail({ email: null, emailVerifiedAt: null }), false);
 });

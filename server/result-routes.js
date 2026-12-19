@@ -1,4 +1,9 @@
 import { currentSchoolSettings } from "./central-settings.js";
+import ExcelJS from "exceljs";
+import multer from "multer";
+import jwt from "jsonwebtoken";
+import { inflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const ATTENDANCE = new Set(["PRESENT", "ABSENT"]);
@@ -9,6 +14,365 @@ const clean = value => typeof value === "string" ? value.trim() : "";
 const idValue = value => typeof value === "string" && value.trim() ? value.trim() : null;
 const statusCode = error => error?.code === "P2002" || error?.code === "P2034" ? 409 : error?.code === "P2003" ? 400 : error?.code === "P2025" ? 404 : 500;
 const serializable = (prisma, work) => prisma.$transaction(work, { isolationLevel: "Serializable" });
+const marksheetUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } }).single("workbook");
+const MARKSHEET_VERSION = "SJSTCM-MARKSHEET-1";
+const MARKSHEET_TOKEN_ISSUER = "sjstcm-results";
+const MARKSHEET_TOKEN_AUDIENCE = "marksheet-import-confirmation";
+const MARKSHEET_TOKEN_TTL_SECONDS = 20 * 60;
+const MARKSHEET_LIMITS = Object.freeze({ worksheets: 3, students: 1000, subjects: 60, rows: 1004, columns: 423, cells: 500000, archiveEntries: 128, totalUncompressedBytes: 64 * 1024 * 1024, entryUncompressedBytes: 32 * 1024 * 1024, compressionRatio: 200, processingMs: 8000 });
+
+class MarksheetValidationError extends Error {}
+
+function checkProcessingTime(startedAt) {
+  if (Date.now() - startedAt > MARKSHEET_LIMITS.processingMs) throw new MarksheetValidationError("Workbook is too complex to process safely. Simplify it and upload again.");
+}
+
+function inspectXlsxArchive(buffer, startedAt) {
+  const minEocd = Math.max(0, buffer.length - 22 - 0xffff), eocdSignature = 0x06054b50;
+  let eocd = -1;
+  for (let offset = buffer.length - 22; offset >= minEocd; offset--) if (buffer.readUInt32LE(offset) === eocdSignature) { eocd = offset; break; }
+  if (eocd < 0 || eocd + 22 > buffer.length) throw new MarksheetValidationError("The uploaded .xlsx workbook is invalid or corrupted.");
+  const disk = buffer.readUInt16LE(eocd + 4), centralDisk = buffer.readUInt16LE(eocd + 6), diskEntries = buffer.readUInt16LE(eocd + 8), entries = buffer.readUInt16LE(eocd + 10), centralSize = buffer.readUInt32LE(eocd + 12), centralOffset = buffer.readUInt32LE(eocd + 16), commentLength = buffer.readUInt16LE(eocd + 20);
+  if (disk || centralDisk || diskEntries !== entries || entries < 1 || entries > MARKSHEET_LIMITS.archiveEntries || entries === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff || eocd + 22 + commentLength !== buffer.length || centralOffset + centralSize !== eocd) throw new MarksheetValidationError("The workbook archive is unsupported or contains too many files.");
+  let offset = centralOffset, uncompressedTotal = 0, totalCells = 0;
+  const names = new Set(), localOffsets = new Set();
+  for (let index = 0; index < entries; index++) {
+    if (offset + 46 > eocd || buffer.readUInt32LE(offset) !== 0x02014b50) throw new MarksheetValidationError("The workbook archive is invalid or corrupted.");
+    const flags = buffer.readUInt16LE(offset + 8), method = buffer.readUInt16LE(offset + 10), compressedSize = buffer.readUInt32LE(offset + 20), uncompressedSize = buffer.readUInt32LE(offset + 24), nameLength = buffer.readUInt16LE(offset + 28), extraLength = buffer.readUInt16LE(offset + 30), entryCommentLength = buffer.readUInt16LE(offset + 32), localOffset = buffer.readUInt32LE(offset + 42);
+    const next = offset + 46 + nameLength + extraLength + entryCommentLength;
+    if (next > eocd || !nameLength || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff || (flags & 1) || ![0, 8].includes(method)) throw new MarksheetValidationError("The workbook archive uses unsupported or unsafe file entries.");
+    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
+    if (names.has(name) || localOffsets.has(localOffset) || name.startsWith("/") || name.includes("\\") || name.split("/").includes("..") || /vbaProject|\.bin$/i.test(name)) throw new MarksheetValidationError("The workbook contains duplicate or unsupported files.");
+    names.add(name);
+    localOffsets.add(localOffset);
+    if (uncompressedSize > MARKSHEET_LIMITS.entryUncompressedBytes) throw new MarksheetValidationError("A workbook component is too large to process safely.");
+    uncompressedTotal += uncompressedSize;
+    if (uncompressedTotal > MARKSHEET_LIMITS.totalUncompressedBytes || uncompressedSize > Math.max(1024 * 1024, compressedSize * MARKSHEET_LIMITS.compressionRatio)) throw new MarksheetValidationError("The workbook expands beyond safe processing limits.");
+    if (localOffset + 30 > centralOffset || buffer.readUInt32LE(localOffset) !== 0x04034b50) throw new MarksheetValidationError("The workbook archive is invalid or corrupted.");
+    const localNameLength = buffer.readUInt16LE(localOffset + 26), localExtraLength = buffer.readUInt16LE(localOffset + 28), dataStart = localOffset + 30 + localNameLength + localExtraLength, dataEnd = dataStart + compressedSize;
+    const localFlags = buffer.readUInt16LE(localOffset + 6), localMethod = buffer.readUInt16LE(localOffset + 8), localName = buffer.toString("utf8", localOffset + 30, localOffset + 30 + localNameLength);
+    if (localFlags !== flags || localMethod !== method || localName !== name) throw new MarksheetValidationError("The workbook archive contains inconsistent file records.");
+    if (dataEnd > centralOffset || dataStart < localOffset) throw new MarksheetValidationError("The workbook archive is invalid or corrupted.");
+    let entryData;
+    try {
+      const compressed = buffer.subarray(dataStart, dataEnd);
+      entryData = method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: MARKSHEET_LIMITS.entryUncompressedBytes });
+    } catch { throw new MarksheetValidationError("A workbook component is malformed or exceeds safe processing limits."); }
+    if (entryData.length !== uncompressedSize) throw new MarksheetValidationError("The workbook archive is malformed or corrupted.");
+    if (/^xl\/worksheets\/[^/]+\.xml$/i.test(name)) {
+      const text = entryData.toString("utf8"), dimension = text.match(/<dimension\b[^>]*\bref="([A-Z]{1,3}\d+):([A-Z]{1,3}\d+)"/i);
+      if (dimension) {
+        const end = dimension[2].match(/^([A-Z]+)(\d+)$/i);
+        if (end && (columnNumber(end[1]) > MARKSHEET_LIMITS.columns || Number(end[2]) > MARKSHEET_LIMITS.rows)) throw new MarksheetValidationError("The workbook has too many rows or columns.");
+      }
+      const cells = /<c\b[^>]*\br="([A-Z]{1,3})(\d+)"/gi;
+      let match;
+      while ((match = cells.exec(text))) {
+        totalCells++;
+        if (totalCells > MARKSHEET_LIMITS.cells || columnNumber(match[1]) > MARKSHEET_LIMITS.columns || Number(match[2]) > MARKSHEET_LIMITS.rows) throw new MarksheetValidationError("The workbook has too many populated cells, rows or columns.");
+      }
+      checkProcessingTime(startedAt);
+    }
+    offset = next;
+    checkProcessingTime(startedAt);
+  }
+  if (offset !== eocd) throw new MarksheetValidationError("The workbook archive is invalid or corrupted.");
+  checkProcessingTime(startedAt);
+}
+
+function columnNumber(letters) {
+  let number = 0;
+  for (const char of letters.toUpperCase()) number = number * 26 + char.charCodeAt(0) - 64;
+  return number;
+}
+
+function issueMarksheetToken(claims) {
+  if (!process.env.JWT_SECRET) throw new Error("Missing signing configuration");
+  return jwt.sign({ purpose: "marksheet-confirmation", ...claims }, process.env.JWT_SECRET, { algorithm: "HS256", issuer: MARKSHEET_TOKEN_ISSUER, audience: MARKSHEET_TOKEN_AUDIENCE, expiresIn: MARKSHEET_TOKEN_TTL_SECONDS });
+}
+
+function readMarksheetToken(token, actorId) {
+  if (!process.env.JWT_SECRET || typeof token !== "string" || token.length > 4096) return null;
+  try {
+    const claims = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"], issuer: MARKSHEET_TOKEN_ISSUER, audience: MARKSHEET_TOKEN_AUDIENCE });
+    if (claims.purpose !== "marksheet-confirmation" || claims.actorId !== actorId || !/^[a-f\d]{64}$/.test(claims.hash || "") || !idValue(claims.classId) || !idValue(claims.sessionId) || !idValue(claims.periodId) || !TERMS.has(claims.term)) return null;
+    return claims;
+  } catch { return null; }
+}
+
+function marksheetValue(cell) {
+  const value = cell?.value;
+  if (value && typeof value === "object" && !(value instanceof Date)) return value.text ?? value.result ?? "";
+  return value ?? "";
+}
+
+async function marksheetRoster(prisma, { classId, sessionId, term }) {
+  const [classRow, session, period, enrollments, registrations] = await Promise.all([
+    prisma.class.findUnique({ where: { id: classId } }),
+    prisma.session.findUnique({ where: { id: sessionId } }),
+    prisma.resultPeriod.findFirst({ where: { sessionId, term } }),
+    prisma.enrollment.findMany({ where: { classId, sessionId, status: ACTIVE_ENROLLMENT }, include: { student: true }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] }),
+    prisma.studentSubjectRegistration.findMany({ where: { classId, sessionId, term, status: "REGISTERED" }, include: { subject: true } })
+  ]);
+  if (!classRow || !session || !period) return null;
+  const enrolledIds = new Set(enrollments.map(row => row.id));
+  const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId));
+  const subjects = [...new Map(validRegistrations.map(row => [row.subjectId, row.subject])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const departmentIds = [...new Set(validRegistrations.map(row => row.departmentId).filter(Boolean))];
+  const departments = departmentIds.length ? await prisma.department.findMany({ where: { id: { in: departmentIds } } }) : [];
+  const departmentById = new Map(departments.map(row => [row.id, row.name]));
+  const registrationKey = new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
+  return { classRow, session, period, enrollments, subjects, departmentById, registrationKey, registrations: validRegistrations };
+}
+
+async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
+  inspectXlsxArchive(buffer, startedAt);
+  const hash = createHash("sha256").update(buffer).digest("hex");
+  if (await prisma.marksheetImport.findUnique({ where: { fileHash: hash } })) throw Object.assign(new MarksheetValidationError("This workbook has already been imported."), { status: 409 });
+  const workbook = new ExcelJS.Workbook();
+  try { await workbook.xlsx.load(buffer); } catch { throw new MarksheetValidationError("The uploaded .xlsx workbook is invalid or corrupted."); }
+  checkProcessingTime(startedAt);
+  if (workbook.worksheets.length !== MARKSHEET_LIMITS.worksheets || !["Instructions", "Marks Entry", "_Metadata"].every(name => workbook.getWorksheet(name))) throw new MarksheetValidationError("Workbook must contain exactly the Instructions, Marks Entry and metadata worksheets.");
+  const sheet = workbook.getWorksheet("Marks Entry"), metadataSheet = workbook.getWorksheet("_Metadata");
+  if (sheet.rowCount > MARKSHEET_LIMITS.rows || sheet.columnCount > MARKSHEET_LIMITS.columns || metadataSheet.rowCount > 16 || metadataSheet.columnCount > 3) throw new MarksheetValidationError("The workbook has too many rows or columns.");
+  const meta = new Map(metadataSheet.getSheetValues().filter(Boolean).map(row => [row[1], row[2]]));
+  if (meta.get("version") !== MARKSHEET_VERSION) throw new MarksheetValidationError("Workbook version is invalid.");
+  const classId = meta.get("classId"), sessionId = meta.get("sessionId"), term = meta.get("term"), periodId = meta.get("periodId");
+  if (![classId, sessionId, periodId].every(idValue) || !TERMS.has(term)) throw new MarksheetValidationError("Workbook class, session, term or period metadata is invalid.");
+  const roster = await marksheetRoster(prisma, { classId, sessionId, term });
+  if (!roster || roster.period.id !== periodId) throw Object.assign(new MarksheetValidationError("Workbook does not match the current class, session and term."), { status: 409 });
+  if (roster.enrollments.length > MARKSHEET_LIMITS.students || roster.subjects.length > MARKSHEET_LIMITS.subjects || roster.enrollments.length * roster.subjects.length * 7 > MARKSHEET_LIMITS.cells) throw new MarksheetValidationError("This class roster exceeds the safe marksheet size limits.");
+  if (marksheetValue(sheet.getCell("A1")) !== "Class" || marksheetValue(sheet.getCell("B1")) !== roster.classRow.name || marksheetValue(sheet.getCell("C1")) !== "Session" || marksheetValue(sheet.getCell("D1")) !== roster.session.name || marksheetValue(sheet.getCell("E1")) !== "Term" || marksheetValue(sheet.getCell("F1")) !== term) throw Object.assign(new MarksheetValidationError("Visible class, session or term details were changed."), { status: 409 });
+  const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: periodId, classId } });
+  if (publication) throw Object.assign(new MarksheetValidationError("This class term is already published."), { status: 409 });
+  let allowedSubjectIds = new Set(roster.subjects.map(subject => subject.id));
+  if (req.user.role !== "ADMIN") {
+    const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } });
+    const assignments = profile?.employmentStatus === "CURRENT" ? await prisma.teachingAssignment.findMany({ where: { staffProfileId: profile.id, classId, sessionId, isPrimary: true }, select: { subjectId: true } }) : [];
+    allowedSubjectIds = new Set(assignments.map(row => row.subjectId));
+  }
+  let columns;
+  try { columns = JSON.parse(meta.get("columns") || "null"); } catch { throw new MarksheetValidationError("Workbook subject metadata is invalid."); }
+  const expectedSubjects = roster.subjects.filter(subject => allowedSubjectIds.has(subject.id));
+  if (!Array.isArray(columns) || columns.length < 1 || columns.length > MARKSHEET_LIMITS.subjects || columns.length !== expectedSubjects.length || columns.some((col, index) => col.subjectId !== expectedSubjects[index].id || col.firstCol !== 4 + index * 7 || marksheetValue(sheet.getRow(3).getCell(col.firstCol)) !== `${expectedSubjects[index].name} \u00b7 ${expectedSubjects[index].code || expectedSubjects[index].id}`)) throw Object.assign(new MarksheetValidationError("Workbook includes altered, unregistered or unauthorised subject identifiers."), { status: 403 });
+  const expectedHeader = ["Student ID", "Official Student Name", "Department"];
+  if (expectedHeader.some((value, index) => marksheetValue(sheet.getRow(2).getCell(index + 1)) !== value)) throw new MarksheetValidationError("Student identity columns were changed.");
+  const enrollmentByStudentId = new Map(roster.enrollments.map(row => [row.student.studentId, row]));
+  const seen = new Set(), accepted = [], rejected = [], warnings = [];
+  for (let rowNo = 5; rowNo <= sheet.rowCount; rowNo++) {
+    if (rowNo % 100 === 0) checkProcessingTime(startedAt);
+    const row = sheet.getRow(rowNo), id = String(marksheetValue(row.getCell(1))).trim();
+    if (!id && !String(marksheetValue(row.getCell(2))).trim()) continue;
+    const reasons = [];
+    if (!id) reasons.push("Missing permanent Student ID.");
+    if (seen.has(id)) reasons.push("Duplicate Student ID.");
+    seen.add(id);
+    const enrollment = enrollmentByStudentId.get(id);
+    if (!enrollment) reasons.push("Student ID is unknown or not enrolled in this class and session.");
+    const officialName = enrollment ? [enrollment.student.firstName, enrollment.student.middleName, enrollment.student.lastName].filter(Boolean).join(" ") : "";
+    const uploadedName = String(marksheetValue(row.getCell(2))).trim();
+    if (enrollment && uploadedName !== officialName) reasons.push("Student name does not match the official record.");
+    const scores = [];
+    for (const { subjectId, firstCol } of columns) {
+      const registered = enrollment && roster.registrationKey.has(`${enrollment.id}:${subjectId}`);
+      const cells = Array.from({ length: 7 }, (_, offset) => marksheetValue(row.getCell(firstCol + offset)));
+      if (!registered) {
+        if (cells.some(value => String(value).trim().toUpperCase() !== "N/A")) reasons.push(`Subject ${subjectId} is not registered; its cells must remain N/A.`);
+        continue;
+      }
+      const scoreCells = [0, 1, 2, 3, 5].map(offset => row.getCell(firstCol + offset));
+      if (scoreCells.some(cell => cell.value && typeof cell.value === "object" && Object.hasOwn(cell.value, "formula"))) reasons.push(`Subject ${subjectId} score inputs must be numeric values, not formulas.`);
+      const parsed = cells.slice(0, 4).concat(cells[5]).map(value => value === "" || value == null ? null : Number(value));
+      if (parsed.some(value => value == null || !Number.isInteger(value))) reasons.push(`Subject ${subjectId} has missing or non-integer required scores.`);
+      else if (parsed.slice(0, 4).some(value => value < 0 || value > 10) || parsed[4] < 0 || parsed[4] > 60) reasons.push(`Subject ${subjectId} has scores outside CA 0â€“10 or Exam 0â€“60 limits.`);
+      else scores.push({ subjectId, ca1Score: parsed[0], ca2Score: parsed[1], ca3Score: parsed[2], ca4Score: parsed[3], examScore: parsed[4] });
+    }
+    if (enrollment) for (const subjectId of allowedSubjectIds) if (roster.registrationKey.has(`${enrollment.id}:${subjectId}`) && !columns.some(col => col.subjectId === subjectId)) reasons.push(`Registered subject ${subjectId} is missing from the workbook.`);
+    if (reasons.length) rejected.push({ row: rowNo, studentId: id, reasons });
+    else { accepted.push({ row: rowNo, enrollmentId: enrollment.id, studentId: id, officialName, scores }); warnings.push(...scores.filter(score => score.examScore === 0).map(score => ({ row: rowNo, studentId: id, subjectId: score.subjectId, reason: "Exam score is zero; confirm this is intentional." }))); }
+  }
+  for (const id of enrollmentByStudentId.keys()) if (!seen.has(id)) rejected.push({ row: null, studentId: id, reasons: ["Student is missing from the workbook."] });
+  checkProcessingTime(startedAt);
+  return { hash, classId, sessionId, term, periodId, roster, accepted, rejected, warnings, allowedSubjectIds: [...allowedSubjectIds] };
+}
+
+function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
+  const access = [auth, allow("ADMIN", "STAFF"), requirePermission("RESULTS_ENTRY")];
+  app.get("/api/teacher/results/marksheet", ...access, async (req, res) => {
+    const { classId, sessionId, term } = req.query;
+    if (![classId, sessionId].every(idValue) || !TERMS.has(term)) return bad(res, "Choose a class, academic session, and valid term.");
+    try {
+      const roster = await marksheetRoster(prisma, { classId, sessionId, term });
+      if (!roster) return bad(res, "Class, session, or result period not found.", 404);
+      if (roster.enrollments.length > MARKSHEET_LIMITS.students || roster.subjects.length > MARKSHEET_LIMITS.subjects || roster.enrollments.length * roster.subjects.length * 7 > MARKSHEET_LIMITS.cells) return bad(res, "This class roster exceeds the safe marksheet size limits.", 413);
+      const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: roster.period.id, classId } });
+      if (publication) return bad(res, "This class term is already published.", 409);
+      let allowedSubjects = new Set(roster.subjects.map(subject => subject.id));
+      if (req.user.role !== "ADMIN") {
+        const profile = await prisma.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } });
+        if (!profile || profile.employmentStatus !== "CURRENT") return bad(res, "A current staff profile is required.", 403);
+        const assignments = await prisma.teachingAssignment.findMany({ where: { staffProfileId: profile.id, classId, sessionId, isPrimary: true }, select: { subjectId: true } });
+        allowedSubjects = new Set(assignments.map(row => row.subjectId));
+        if (!allowedSubjects.size) return bad(res, "No authorised result-entry subjects are assigned for this class.", 403);
+      }
+      const subjects = roster.subjects.filter(subject => allowedSubjects.has(subject.id));
+      if (!subjects.length) return bad(res, "No registered subjects are available for this selection.", 409);
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = "SJSTCM Results System";
+      workbook.created = new Date();
+      const instructions = workbook.addWorksheet("Instructions");
+      instructions.addRows([["SJSTCM CLASS MARKSHEET"], ["Workbook version", MARKSHEET_VERSION], ["Class", roster.classRow.name], ["Class ID", classId], ["Academic session", roster.session.name], ["Session ID", sessionId], ["Term", term], ["Result period ID", roster.period.id], [], ["How to complete"], ["Enter whole-number CA1, CA2, CA3, CA4 and Exam scores for every registered subject."], ["CA1–CA4 are each out of 10; CA Total is out of 40; Exam is out of 60; Total is out of 100."], ["Do not change student names, permanent Student IDs, subject identifiers or workbook metadata."], ["For subjects marked N/A, leave N/A unchanged. Never enter zero for a subject the student is not registered for."], ["Every registered subject requires all four CA scores and an exam score. Blank scores are rejected."], ["Upload the completed .xlsx workbook to preview validation. Imports remain drafts and require normal review and publication."]]);
+      instructions.getColumn(1).width = 110;
+      instructions.getColumn(1).alignment = { wrapText: true, vertical: "top" };
+      instructions.getRow(1).font = { bold: true, size: 16, color: { argb: "FFFFFFFF" } };
+      instructions.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17365D" } };
+      const sheet = workbook.addWorksheet("Marks Entry", { views: [{ state: "frozen", ySplit: 4, xSplit: 3 }] });
+      sheet.addRow(["Class", roster.classRow.name, "Session", roster.session.name, "Term", term]);
+      sheet.addRow(["Student ID", "Official Student Name", "Department"]);
+      const groupRow = sheet.getRow(3), labelRow = sheet.getRow(4);
+      groupRow.getCell(1).value = "Identity"; groupRow.getCell(2).value = "Identity"; groupRow.getCell(3).value = "Class placement";
+      const columns = [];
+      let col = 4;
+      for (const subject of subjects) {
+        const firstCol = col;
+        groupRow.getCell(col).value = `${subject.name} \u00b7 ${subject.code || subject.id}`;
+        for (const label of ["CA1 /10", "CA2 /10", "CA3 /10", "CA4 /10", "CA Total /40", "Exam /60", "Total /100"]) labelRow.getCell(col++).value = label;
+        sheet.mergeCells(3, firstCol, 3, col - 1);
+        columns.push({ subjectId: subject.id, firstCol });
+      }
+      const metadata = workbook.addWorksheet("_Metadata");
+      metadata.state = "veryHidden";
+      metadata.addRows([["version", MARKSHEET_VERSION], ["classId", classId], ["sessionId", sessionId], ["term", term], ["periodId", roster.period.id], ["columns", JSON.stringify(columns)]]);
+      sheet.getRow(3).font = { bold: true, color: { argb: "FFFFFFFF" } };
+      sheet.getRow(4).font = { bold: true, color: { argb: "FFFFFFFF" } };
+      for (const row of [sheet.getRow(3), sheet.getRow(4)]) row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17365D" } };
+      sheet.getColumn(1).width = 20; sheet.getColumn(2).width = 32; sheet.getColumn(3).width = 22;
+      for (const { subjectId, firstCol } of columns) {
+        for (let offset = 0; offset < 7; offset++) sheet.getColumn(firstCol + offset).width = 13;
+      }
+      for (const enrollment of roster.enrollments) {
+        const rowNo = sheet.lastRow.number + 1;
+        const student = enrollment.student;
+        const values = [student.studentId, [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), roster.registrations.find(reg => reg.enrollmentId === enrollment.id)?.departmentId ? roster.departmentById.get(roster.registrations.find(reg => reg.enrollmentId === enrollment.id).departmentId) || "" : ""];
+        sheet.addRow(values);
+        for (const { subjectId, firstCol } of columns) {
+          const registered = roster.registrationKey.has(`${enrollment.id}:${subjectId}`);
+          if (!registered) for (let offset = 0; offset < 7; offset++) sheet.getRow(rowNo).getCell(firstCol + offset).value = "N/A";
+          else {
+            sheet.getRow(rowNo).getCell(firstCol + 5).value = null;
+            sheet.getRow(rowNo).getCell(firstCol + 4).value = { formula: `SUM(${sheet.getRow(rowNo).getCell(firstCol).address}:${sheet.getRow(rowNo).getCell(firstCol + 3).address})` };
+            sheet.getRow(rowNo).getCell(firstCol + 6).value = { formula: `SUM(${sheet.getRow(rowNo).getCell(firstCol + 4).address}:${sheet.getRow(rowNo).getCell(firstCol + 5).address})` };
+          }
+        }
+        sheet.getRow(rowNo).getCell(1).protection = { locked: true };
+        sheet.getRow(rowNo).getCell(2).protection = { locked: true };
+      }
+      for (let rowNo = 5; rowNo <= sheet.rowCount; rowNo++) for (const { subjectId, firstCol } of columns) if (roster.registrationKey.has(`${roster.enrollments[rowNo - 5]?.id}:${subjectId}`)) {
+        for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(firstCol + offset).protection = { locked: false };
+        sheet.getRow(rowNo).getCell(firstCol + 5).protection = { locked: false };
+      }
+      sheet.protect("SJSTCM", { selectLockedCells: true, selectUnlockedCells: true });
+      for (let rowNo = 5; rowNo <= sheet.rowCount; rowNo++) for (const { firstCol } of columns) {
+        for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(firstCol + offset).dataValidation = { type: "whole", operator: "between", formulae: [0, 10], allowBlank: true };
+        sheet.getRow(rowNo).getCell(firstCol + 5).dataValidation = { type: "whole", operator: "between", formulae: [0, 60], allowBlank: true };
+      }
+      const buffer = await workbook.xlsx.writeBuffer();
+      res.set({ "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="SJSTCM-${roster.classRow.name.replace(/[^a-z0-9_-]/gi, "_")}-${term}-marksheet.xlsx"`, "Content-Length": buffer.length });
+      return res.send(Buffer.from(buffer));
+    } catch (error) { return fail(res, error, "MARKSHEET DOWNLOAD ERROR"); }
+  });
+
+  const uploadWorkbook = (req, res, next) => marksheetUpload(req, res, error => {
+    if (!error) return next();
+    const tooLarge = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE";
+    return res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? "Workbook exceeds the 10 MB upload limit." : "Upload one valid .xlsx workbook." });
+  });
+  const validUploadedFile = req => req.file && /\.xlsx$/i.test(req.file.originalname) && req.file.mimetype === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" && req.file.buffer.subarray(0, 2).toString() === "PK";
+  const previewResponse = (parsed, previewToken) => ({
+    previewToken,
+    class: parsed.roster.classRow.name,
+    session: parsed.roster.session.name,
+    term: parsed.term,
+    accepted: parsed.accepted.map(({ row, studentId, officialName, scores }) => ({ row, studentId, officialName, subjects: scores.map(score => ({ subjectId: score.subjectId, caTotal: score.ca1Score + score.ca2Score + score.ca3Score + score.ca4Score, exam: score.examScore, total: score.ca1Score + score.ca2Score + score.ca3Score + score.ca4Score + score.examScore })) })),
+    rejected: parsed.rejected,
+    warnings: parsed.warnings,
+    canConfirm: parsed.rejected.length === 0 && parsed.accepted.length > 0
+  });
+  const validationFailure = (res, error, label) => {
+    if (error instanceof MarksheetValidationError) return bad(res, error.message, error.status || 400);
+    return fail(res, error, label);
+  };
+
+  app.post("/api/teacher/results/marksheet/preview", ...access, uploadWorkbook, async (req, res) => {
+    if (!validUploadedFile(req)) return bad(res, "Upload a valid .xlsx workbook no larger than 10 MB.");
+    try {
+      const parsed = await parseMarksheet(prisma, req, req.file.buffer);
+      const previewToken = issueMarksheetToken({ actorId: req.user.sub, hash: parsed.hash, classId: parsed.classId, sessionId: parsed.sessionId, term: parsed.term, periodId: parsed.periodId });
+      return res.json(previewResponse(parsed, previewToken));
+    } catch (error) { return validationFailure(res, error, "MARKSHEET PREVIEW ERROR"); }
+  });
+
+  app.post("/api/teacher/results/marksheet/confirm", ...access, (req, res, next) => {
+    const claims = readMarksheetToken(req.get("X-Marksheet-Preview-Token"), req.user.sub);
+    if (!claims) return bad(res, "Import preview token is invalid or expired. Upload the workbook again.", 409);
+    req.marksheetClaims = claims;
+    return uploadWorkbook(req, res, next);
+  }, async (req, res) => {
+    if (!validUploadedFile(req)) return bad(res, "Upload the same valid .xlsx workbook used for the preview.");
+    try {
+      const preview = await parseMarksheet(prisma, req, req.file.buffer);
+      const claims = req.marksheetClaims;
+      if (claims.hash !== preview.hash || claims.classId !== preview.classId || claims.sessionId !== preview.sessionId || claims.term !== preview.term || claims.periodId !== preview.periodId) return bad(res, "Workbook changed after preview. Upload it again to review a fresh preview.", 409);
+      if (preview.rejected.length) return res.status(409).json({ error: "Workbook records changed after preview. Review the updated validation and upload a corrected workbook.", rejected: preview.rejected, warnings: preview.warnings });
+      const resultPeriod = await prisma.resultPeriod.findUnique({ where: { id: preview.periodId } });
+      if (!resultPeriod || resultPeriod.sessionId !== preview.sessionId || resultPeriod.term !== preview.term) return bad(res, "Result period changed after preview. Upload again.", 409);
+      const assessmentPolicy = await periodAssessmentPolicy(prisma, resultPeriod);
+      const outcome = await serializable(prisma, async tx => {
+        if (await tx.marksheetImport.findUnique({ where: { fileHash: preview.hash } })) return { duplicate: true };
+        if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: preview.periodId, classId: preview.classId } })) return { published: true };
+        const registrations = await tx.studentSubjectRegistration.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, term: preview.term, status: "REGISTERED" } });
+        const registrationKeys = new Set(registrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
+        const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true } });
+        if (enrollments.length !== preview.accepted.length || preview.accepted.some(row => row.scores.some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
+        const subjectIds = [...new Set(preview.accepted.flatMap(row => row.scores.map(score => score.subjectId)))];
+        const assignments = await tx.teachingAssignment.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, subjectId: { in: subjectIds }, isPrimary: true } });
+        if (subjectIds.some(subjectId => !assignments.some(row => row.subjectId === subjectId)) || (req.user.role !== "ADMIN" && subjectIds.some(subjectId => !preview.allowedSubjectIds.includes(subjectId)))) return { forbidden: true };
+        if (req.user.role !== "ADMIN") {
+          const profile = await tx.staffProfile.findUnique({ where: { userId: req.user.sub }, select: { id: true, employmentStatus: true } });
+          if (!profile || profile.employmentStatus !== "CURRENT") return { forbidden: true };
+          const currentAssignments = await tx.teachingAssignment.findMany({ where: { staffProfileId: profile.id, classId: preview.classId, sessionId: preview.sessionId, subjectId: { in: subjectIds }, isPrimary: true }, select: { subjectId: true } });
+          if (subjectIds.some(subjectId => !currentAssignments.some(row => row.subjectId === subjectId))) return { forbidden: true };
+        }
+        const existingSubmissions = await tx.resultSubmission.findMany({ where: { resultPeriodId: preview.periodId, classId: preview.classId, subjectId: { in: subjectIds } } });
+        if (existingSubmissions.some(row => !["DRAFT", "RETURNED"].includes(row.status))) return { locked: true };
+        for (const student of preview.accepted) for (const score of student.scores) {
+          const enrollment = enrollments.find(row => row.id === student.enrollmentId);
+          if (await tx.studentSubjectResult.findUnique({ where: { resultPeriodId_studentId_subjectId: { resultPeriodId: preview.periodId, studentId: enrollment.studentId, subjectId: score.subjectId } } })) return { conflict: true };
+        }
+        const bySubject = new Map(assignments.map(row => [row.subjectId, row]));
+        const submissionBySubject = new Map(existingSubmissions.map(row => [row.subjectId, row]));
+        for (const subjectId of subjectIds) if (!submissionBySubject.has(subjectId)) {
+          const assignment = bySubject.get(subjectId);
+          const submission = await tx.resultSubmission.create({ data: { resultPeriodId: preview.periodId, sessionId: preview.sessionId, classId: preview.classId, subjectId, teachingAssignmentId: assignment.id } });
+          submissionBySubject.set(subjectId, submission);
+        }
+        for (const student of preview.accepted) for (const score of student.scores) {
+          const enrollment = enrollments.find(row => row.id === student.enrollmentId), caScore = score.ca1Score + score.ca2Score + score.ca3Score + score.ca4Score, totalScore = caScore + score.examScore;
+          await tx.studentSubjectResult.create({ data: { resultPeriodId: preview.periodId, studentId: enrollment.studentId, enrollmentId: enrollment.id, classId: preview.classId, sessionId: preview.sessionId, subjectId: score.subjectId, submissionId: submissionBySubject.get(score.subjectId).id, attendance: "PRESENT", ...score, caScore, totalScore, grade: gradeFor(totalScore, assessmentPolicy.gradeBoundaries) } });
+        }
+        await tx.marksheetImport.create({ data: { fileHash: preview.hash, actorUserId: req.user.sub, classId: preview.classId, sessionId: preview.sessionId, resultPeriodId: preview.periodId, subjectIds, affectedCount: preview.accepted.reduce((count, row) => count + row.scores.length, 0) } });
+        return { imported: preview.accepted.reduce((count, row) => count + row.scores.length, 0), subjects: subjectIds };
+      });
+      if (outcome.duplicate) return bad(res, "This workbook has already been imported.", 409);
+      if (outcome.published) return bad(res, "This class term is already published.", 409);
+      if (outcome.stale) return bad(res, "Enrollment or subject registration changed after preview. Upload again.", 409);
+      if (outcome.forbidden) return bad(res, "You are not authorised for every subject in this workbook.", 403);
+      if (outcome.locked) return bad(res, "A subject submission is already submitted or approved.", 409);
+      if (outcome.conflict) return bad(res, "Existing scores were found. Imports never overwrite scores.", 409);
+      return res.status(201).json({ message: "Scores imported as drafts for review.", ...outcome });
+    } catch (error) { return validationFailure(res, error, "MARKSHEET IMPORT ERROR"); }
+  });
+}
 
 function fail(res, error, label) {
   const status = statusCode(error);
@@ -90,6 +454,7 @@ async function getOrCreateSubmission(tx, assignment, period) {
 export function registerResultRoutes(app, prisma, auth, allow, requirePermission) {
   const admin = [auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE")];
   const teacherResultEntry = [auth, allow("ADMIN", "STAFF"), requirePermission("RESULTS_ENTRY")];
+  addMarksheetsRoutes(app, prisma, auth, allow, requirePermission);
 
   app.get("/api/admin/results/subjects", ...admin, async (_req, res) => {
     try { return res.json(await prisma.subject.findMany({ orderBy: { name: "asc" } })); }

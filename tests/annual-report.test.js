@@ -36,7 +36,10 @@ test("published reference resolves to safe public details and revocation invalid
       findUnique: async ({ where }) => { const row = [...reports.values()].find(item => where.reference ? item.reference === where.reference : item.id === where.id); return row ? { ...row, student: { studentId: "STUDENT-998877", firstName: "Ada", middleName: null, lastName: "Example" }, class: { name: "JSS 1" }, session: { name: "2026/2027" } } : null; },
       update: async ({ where, data }) => Object.assign(reports.get(where.id), data)
     },
-    annualReportVerificationAudit: { create: async ({ data }) => { audits.push(data); return data; } },
+    annualReportVerificationAudit: {
+      findFirst: async ({ where }) => audits.some(item => item.reportId === where.reportId && item.actorUserId === null && item.action === where.action && item.createdAt >= where.createdAt.gte && item.createdAt < where.createdAt.lt) ? { id: "existing-verification-audit" } : null,
+      create: async ({ data }) => { const saved = { ...data, createdAt: new Date() }; audits.push(saved); return saved; }
+    },
     resultPeriod: { findMany: async () => sourcePublished ? [{ id: "period-1" }] : [] }
   };
   const app = express(); app.use(express.json());
@@ -51,6 +54,10 @@ test("published reference resolves to safe public details and revocation invalid
   let details = await response.json();
   assert.equal(details.currentlyValid, true);
   assert.equal(details.maskedStudentId, "••••••••877");
+  const firstVerificationAudits = audits.filter(event => event.action === "VERIFIED").length;
+  response = await fetch(`${origin}/api/public/report-verifications/${reportRecord.reference}`);
+  assert.equal(response.status, 200);
+  assert.equal(audits.filter(event => event.action === "VERIFIED").length, firstVerificationAudits, "repeated reads in one bucket are aggregated into the existing audit event");
   for (const key of ["scores", "results", "payment", "login", "email", "phone", "address"]) assert.equal(Object.hasOwn(details, key), false);
   response = await fetch(`${origin}/api/public/report-verifications/BadReference`);
   assert.equal(response.status, 404);
@@ -69,6 +76,24 @@ test("published reference resolves to safe public details and revocation invalid
   assert.equal(details.currentlyValid, false);
   assert.equal(details.publicationStatus, "REVOKED");
   assert.ok(audits.some(event => event.action === "REVOKED"));
+});
+
+test("public annual report verification is endpoint rate limited", async t => {
+  const record = { id: "limited-report", reference: "ZxCvBn0123456789abcdefghijklmnop", status: "PUBLISHED", invalidatedAt: null, studentId: "student", sessionId: "session", classId: "class", sourceResultPeriodIds: ["period"] };
+  const prisma = {
+    annualReportVerification: { findUnique: async () => ({ ...record, student: { studentId: "ST-123456", firstName: "A", middleName: null, lastName: "B" }, class: { name: "JSS 1" }, session: { name: "2026/2027" } }) },
+    annualReportVerificationAudit: { findFirst: async () => ({ id: "sampled" }), create: async () => ({}) },
+    resultPeriod: { findMany: async () => [{ id: "period" }] }
+  };
+  const app = express();
+  registerAnnualReportRoutes(app, prisma, (_req, _res, next) => next(), () => (_req, _res, next) => next(), () => (_req, _res, next) => next(), { publicVerificationLimit: 1, publicVerificationWindowMs: 60_000 });
+  const server = createServer(app); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/public/report-verifications/${record.reference}`;
+  assert.equal((await fetch(url)).status, 200);
+  const limited = await fetch(url);
+  assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error, /Too many verification checks/);
 });
 
 test("Admin publication creates a high entropy reference and live-site QR URL", async t => {

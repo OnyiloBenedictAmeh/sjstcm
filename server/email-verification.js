@@ -10,7 +10,9 @@ export function hashVerificationToken(token) {
 }
 
 export function loginRequiresVerifiedEmail(user) {
-  return !user?.emailVerifiedAt;
+  if (!user) return true;
+  if (!Object.hasOwn(user, "email")) return !user.emailVerifiedAt;
+  return Boolean(user.email) && !user.emailVerifiedAt;
 }
 
 export function createEmailVerificationService(prisma, options = {}) {

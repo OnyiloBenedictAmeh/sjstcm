@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createServer } from "node:http";
 import { registerResultRoutes } from "../server/result-routes.js";
+import ExcelJS from "exceljs";
 
-const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student"];
+const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student", "studentSubjectRegistration", "department", "marksheetImport"];
 const db = Object.fromEntries(names.map(name => [name, []]));
 let server, origin;
 
@@ -56,6 +57,7 @@ function model(name) {
       if (name === "classSubjectRequirement" && include.exemptions) copy.exemptions = db.resultSubjectExemption.filter(item => item.requirementId === row.id && (!include.exemptions.where?.resultPeriodId || item.resultPeriodId === include.exemptions.where.resultPeriodId));
       if (name === "resultPeriod" && include.session) copy.session = structuredClone(db.session.find(item => item.id === row.sessionId));
       if (name === "enrollment" && include.student) copy.student = structuredClone(db.student.find(item => item.id === row.studentId));
+      if (name === "studentSubjectRegistration" && include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
       if (name === "studentSubjectResult") {
         if (include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
         if (include.resultPeriod) {
@@ -77,6 +79,7 @@ function model(name) {
       if (name === "teachingAssignment" && row.isPrimary && rows().some(item => item.isPrimary && item.classId === row.classId && item.subjectId === row.subjectId && item.sessionId === row.sessionId)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "resultSubmission" && rows().some(item => item.resultPeriodId === row.resultPeriodId && item.classId === row.classId && item.subjectId === row.subjectId && item.teachingAssignmentId === row.teachingAssignmentId)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "studentSubjectResult" && rows().some(item => item.resultPeriodId === row.resultPeriodId && item.studentId === row.studentId && item.subjectId === row.subjectId)) throw Object.assign(new Error(), { code: "P2002" });
+      if (name === "marksheetImport" && rows().some(item => item.fileHash === row.fileHash)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "classResultPublication" && rows().some(item => item.resultPeriodId === row.resultPeriodId && item.classId === row.classId)) throw Object.assign(new Error(), { code: "P2002" });
       rows().push(row);
       return structuredClone(row);
@@ -129,6 +132,7 @@ const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? 
 const requirePermission = (...required) => (req, res, next) => req.user.role === "ADMIN" || required.every(key => users[req.user.sub].permissions.includes(key)) ? next() : res.status(403).json({ error: "FORBIDDEN" });
 
 before(async () => {
+  process.env.JWT_SECRET = "test-only-marksheet-signing-secret-with-sufficient-entropy";
   const app = express();
   app.use(express.json());
   registerResultRoutes(app, prisma, auth, allow, requirePermission);
@@ -144,7 +148,7 @@ beforeEach(() => {
   db.class.push({ id: "class1", name: "JSS 1" });
   db.session.push({ id: "session1", name: "2026/2027" });
   db.staffProfile.push({ id: "staff1", userId: "teacher", fullName: "Teacher One", employmentStatus: "CURRENT" }, { id: "staff2", userId: "helper", fullName: "Teacher Two", employmentStatus: "CURRENT" });
-  db.student.push({ id: "student1", userId: "studentUser", studentId: "SJ-001" });
+  db.student.push({ id: "student1", userId: "studentUser", studentId: "SJ-001", firstName: "Ada", middleName: null, lastName: "One" }, { id: "student2", studentId: "SJ-002", firstName: "Bola", middleName: "M", lastName: "Two" });
   db.enrollment.push({ id: "enroll1", studentId: "student1", classId: "class1", sessionId: "session1", status: "ENROLLED" }, { id: "enroll2", studentId: "student2", classId: "class1", sessionId: "session1", status: "ENROLLED" });
 });
 
@@ -527,6 +531,149 @@ test("student result retrieval is identity-scoped and returns only class-publish
   assert.equal(suppliedIdentity.status, 200, "browser-supplied student IDs do not change the authenticated identity scope");
   assert.equal((await json(suppliedIdentity))[0].totalScore, 97);
   assert.equal((await call("/api/student/results?term=FOURTH", "studentUser")).status, 400);
+});
+
+async function addRegistration(enrollmentId, subjectId) {
+  db.studentSubjectRegistration.push({ id: `registration-${enrollmentId}-${subjectId}`, enrollmentId, studentId: db.enrollment.find(row => row.id === enrollmentId).studentId, classId: "class1", sessionId: "session1", term: "FIRST", subjectId, status: "REGISTERED", departmentId: null });
+}
+async function marksheetWorkbook() {
+  const response = await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "admin");
+  assert.equal(response.status, 200);
+  const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  return workbook;
+}
+function marksheetColumnMap(workbook) {
+  const values = workbook.getWorksheet("_Metadata").getSheetValues();
+  return JSON.parse(values.find(row => row?.[1] === "columns")[2]);
+}
+async function uploadMarksheet(workbook, user = "admin") {
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
+  form.append("workbook", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "completed.xlsx");
+  return fetch(`${origin}/api/teacher/results/marksheet/preview`, { method: "POST", headers: { "x-user": user }, body: form });
+}
+async function confirmMarksheet(preview, workbook, user = "admin", token = preview.previewToken) {
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
+  form.append("workbook", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "completed.xlsx");
+  return fetch(`${origin}/api/teacher/results/marksheet/confirm`, { method: "POST", headers: { "x-user": user, "x-marksheet-preview-token": token }, body: form });
+}
+
+test("Excel marksheet uses official identities, registered subject combinations, N/A and server-calculated draft scores", async () => {
+  const math = await createSubject("Mathematics"), art = await createSubject("Visual Arts");
+  await assign("staff1", math.id); await assign("staff2", art.id);
+  const period = await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll1", art.id); await addRegistration("enroll2", math.id);
+  const workbook = await marksheetWorkbook(), sheet = workbook.getWorksheet("Marks Entry"), columns = marksheetColumnMap(workbook);
+  assert.equal(sheet.getCell("A5").value, "SJ-001"); assert.equal(sheet.getCell("B5").value, "Ada One");
+  assert.equal(sheet.getCell("A6").value, "SJ-002"); assert.equal(sheet.getCell("B6").value, "Bola M Two");
+  const artColumn = columns.find(column => column.subjectId === art.id), mathColumn = columns.find(column => column.subjectId === math.id);
+  assert.equal(sheet.getRow(6).getCell(artColumn.firstCol).value, "N/A");
+  assert.equal(sheet.getRow(5).getCell(mathColumn.firstCol + 4).value.formula, `SUM(${sheet.getRow(5).getCell(mathColumn.firstCol).address}:${sheet.getRow(5).getCell(mathColumn.firstCol + 3).address})`);
+  assert.equal(sheet.getRow(5).getCell(mathColumn.firstCol).protection.locked, false, "score entry cells remain editable on the protected sheet");
+  for (const rowNo of [5, 6]) for (const column of columns) {
+    if (sheet.getRow(rowNo).getCell(column.firstCol).value === "N/A") continue;
+    for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(column.firstCol + offset).value = 8;
+    sheet.getRow(rowNo).getCell(column.firstCol + 5).value = 50;
+    sheet.getRow(rowNo).getCell(column.firstCol + 4).value = "malicious subtotal";
+    sheet.getRow(rowNo).getCell(column.firstCol + 6).value = 999;
+  }
+  const previewResponse = await uploadMarksheet(workbook), preview = await json(previewResponse);
+  assert.equal(previewResponse.status, 200, JSON.stringify(preview)); assert.equal(preview.canConfirm, true); assert.equal(preview.accepted.length, 2);
+  const mathPreview = preview.accepted[0].subjects.find(subject => subject.subjectId === math.id);
+  assert.equal(mathPreview.caTotal, 32); assert.equal(mathPreview.total, 82, "uploaded formula totals are ignored");
+  const confirmed = await confirmMarksheet(preview, workbook);
+  assert.equal(confirmed.status, 201); assert.equal(db.studentSubjectResult.length, 3);
+  assert.equal(db.studentSubjectResult[0].totalScore, 82); assert.equal(db.studentSubjectResult[0].submissionId, "resultSubmission-1");
+  assert.ok(db.studentSubjectResult.every(row => db.resultSubmission.find(submission => submission.id === row.submissionId)?.status === "DRAFT"));
+  assert.equal(db.marksheetImport.length, 1); assert.equal(db.marksheetImport[0].actorUserId, "admin");
+  assert.equal((await confirmMarksheet(preview, workbook)).status, 409, "a replayed signed token cannot import the same workbook twice");
+  assert.equal((await uploadMarksheet(workbook)).status, 409, "duplicate workbook hash is rejected");
+  assert.ok(period.id);
+});
+
+test("marksheet preview rejects changed identities, duplicate IDs, missing and out-of-range scores", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const workbook = await marksheetWorkbook(), sheet = workbook.getWorksheet("Marks Entry"), column = marksheetColumnMap(workbook)[0];
+  sheet.getCell("B5").value = "Changed Official Name";
+  sheet.getCell("A6").value = "SJ-001";
+  for (const rowNo of [5, 6]) { for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(column.firstCol + offset).value = 5; sheet.getRow(rowNo).getCell(column.firstCol + 5).value = 30; }
+  sheet.getRow(5).getCell(column.firstCol + 1).value = null;
+  sheet.getRow(6).getCell(column.firstCol).value = 11;
+  const response = await uploadMarksheet(workbook), preview = await json(response);
+  assert.equal(response.status, 200); assert.equal(preview.canConfirm, false);
+  const reasons = preview.rejected.flatMap(row => row.reasons).join(" ");
+  assert.match(reasons, /name does not match/); assert.match(reasons, /Duplicate Student ID/); assert.match(reasons, /missing from the workbook/); assert.match(reasons, /missing or non-integer required scores/); assert.match(reasons, /outside CA/);
+  assert.equal((await confirmMarksheet(preview, workbook)).status, 409);
+  assert.equal(db.studentSubjectResult.length, 0);
+});
+
+test("marksheet confirmation requires a valid short-lived token and the exact previewed workbook", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const workbook = await marksheetWorkbook(), column = marksheetColumnMap(workbook)[0];
+  for (const rowNo of [5, 6]) { for (let offset = 0; offset < 4; offset++) workbook.getWorksheet("Marks Entry").getRow(rowNo).getCell(column.firstCol + offset).value = 5; workbook.getWorksheet("Marks Entry").getRow(rowNo).getCell(column.firstCol + 5).value = 30; }
+  const preview = await json(await uploadMarksheet(workbook));
+  assert.equal((await confirmMarksheet(preview, workbook, "admin", `${preview.previewToken}x`)).status, 409, "tampered preview tokens are rejected");
+  workbook.getWorksheet("Marks Entry").getCell(`${String.fromCharCode(64 + column.firstCol)}5`).value = 4;
+  assert.equal((await confirmMarksheet(preview, workbook)).status, 409, "confirmation rejects a changed workbook even when the actor has a valid token");
+  assert.equal(db.studentSubjectResult.length, 0);
+});
+
+test("marksheet parser rejects excessive worksheets and populated dimensions before import", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const workbook = await marksheetWorkbook();
+  workbook.addWorksheet("Unexpected");
+  const tooManySheets = await uploadMarksheet(workbook);
+  assert.equal(tooManySheets.status, 400);
+  assert.match((await json(tooManySheets)).error, /worksheets/i);
+
+  const normal = await marksheetWorkbook();
+  normal.getWorksheet("Marks Entry").getCell("QXZ5").value = 1;
+  const tooWide = await uploadMarksheet(normal);
+  assert.equal(tooWide.status, 400);
+  assert.match((await json(tooWide)).error, /rows or columns/i);
+
+  const highlyCompressed = await marksheetWorkbook();
+  highlyCompressed.getWorksheet("Instructions").getCell("A20").value = "A".repeat(1_200_000);
+  const expansion = await uploadMarksheet(highlyCompressed);
+  assert.equal(expansion.status, 400);
+  assert.match((await json(expansion)).error, /safe processing limits/i);
+});
+
+test("marksheet access enforces RESULTS_ENTRY, teacher assignments and protects existing scores", async () => {
+  const math = await createSubject("Mathematics"), art = await createSubject("Visual Arts");
+  await assign("staff1", math.id); await assign("staff2", art.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll1", art.id);
+  assert.equal((await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "helper")).status, 403);
+  const teacherDownload = await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "teacher");
+  assert.equal(teacherDownload.status, 200);
+  const teacherWorkbook = new ExcelJS.Workbook(); await teacherWorkbook.xlsx.load(Buffer.from(await teacherDownload.arrayBuffer()));
+  assert.deepEqual(marksheetColumnMap(teacherWorkbook).map(column => column.subjectId), [math.id]);
+  const workbook = await marksheetWorkbook(), sheet = workbook.getWorksheet("Marks Entry"), column = marksheetColumnMap(workbook).find(item => item.subjectId === math.id);
+  const unauthorizedUpload = await uploadMarksheet(workbook, "teacher");
+  assert.equal(unauthorizedUpload.status, 403, "staff cannot import another teacher's subject columns");
+  for (let offset = 0; offset < 4; offset++) sheet.getRow(5).getCell(column.firstCol + offset).value = 5;
+  sheet.getRow(5).getCell(column.firstCol + 5).value = 30;
+  const preview = await json(await uploadMarksheet(workbook));
+  db.studentSubjectResult.push({ id: "preexisting", resultPeriodId: db.resultPeriod[0].id, studentId: "student1", enrollmentId: "enroll1", classId: "class1", sessionId: "session1", subjectId: math.id, submissionId: "prior", caScore: 1, examScore: 2, totalScore: 3 });
+  const result = await confirmMarksheet(preview, workbook);
+  assert.equal(result.status, 409); assert.equal(db.studentSubjectResult.length, 1, "existing score was not overwritten"); assert.equal(db.marksheetImport.length, 0);
+});
+
+test("marksheet import transaction rolls back submissions and scores if audit creation fails", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const workbook = await marksheetWorkbook(), sheet = workbook.getWorksheet("Marks Entry"), column = marksheetColumnMap(workbook)[0];
+  for (const rowNo of [5, 6]) { for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(column.firstCol + offset).value = 5; sheet.getRow(rowNo).getCell(column.firstCol + 5).value = 30; }
+  const preview = await json(await uploadMarksheet(workbook));
+  const originalCreate = prisma.marksheetImport.create;
+  prisma.marksheetImport.create = async () => { throw new Error("simulated audit write failure"); };
+  try {
+    const response = await confirmMarksheet(preview, workbook);
+    assert.equal(response.status, 500);
+  } finally { prisma.marksheetImport.create = originalCreate; }
+  assert.equal(db.studentSubjectResult.length, 0); assert.equal(db.resultSubmission.length, 0); assert.equal(db.marksheetImport.length, 0);
 });
 
 test("student results can be filtered by session and term without exposing unpublished or another student's rows", async () => {

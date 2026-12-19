@@ -6,7 +6,7 @@ import { registerMainAdminRoutes } from "../server/main-admin-routes.js";
 
 let server, origin;
 let requestSequence = 0;
-const db = { staffProfile: [], staffAppointment: [], staffProfileCreateRequest: [], department: [], user: [] };
+const db = { staffProfile: [], staffAppointment: [], staffProfileCreateRequest: [], department: [], user: [], accountAudit: [] };
 const grants = { admin: [], staffView: ["STAFF_VIEW"], staffManage: ["STAFF_MANAGE"], none: [] };
 const matches = (row, where = {}) => where.actorScope_keyHash
   ? row.actorScope === where.actorScope_keyHash.actorScope && row.keyHash === where.actorScope_keyHash.keyHash
@@ -92,6 +92,8 @@ test("staff routes require read and manage permissions and safely create linked 
   assert.equal(profile.appointments[0].department.name, "Science");
   assert.equal(profile.user.email, "teacher@example.test");
   assert.equal(JSON.stringify(profile).includes("never-return-this"), false);
+  assert.equal(db.accountAudit[0].action, "ACCOUNT_LINKED");
+  assert.equal(db.accountAudit[0].actorUserId, "staffManage");
   assert.equal((await call("/api/admin/staff", "staffView")).status, 200);
   assert.equal((await call("/api/admin/staff/options", "staffView")).status, 200);
 });

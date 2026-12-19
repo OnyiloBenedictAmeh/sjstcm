@@ -12,7 +12,7 @@ function dateValue(value) {
 }
 function bad(res, message) { return res.status(400).json({ error: message }); }
 const staffInclude = {
-  user: { select: { id: true, email: true, role: true } },
+  user: { select: { id: true, email: true, username: true, role: true, isActive: true, mustChangePassword: true, createdAt: true } },
   appointments: {
     include: { department: { select: { id: true, name: true } } },
     orderBy: [{ isCurrent: "desc" }, { startDate: "desc" }, { createdAt: "asc" }]
@@ -135,9 +135,9 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     try {
       const [departments, accounts] = await Promise.all([
         prisma.department.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
-        prisma.user.findMany({ where: { role: "STAFF" }, select: { id: true, email: true, staffProfile: { select: { id: true } } }, orderBy: { email: "asc" } })
+        prisma.user.findMany({ where: { role: "STAFF" }, select: { id: true, email: true, username: true, isActive: true, mustChangePassword: true, staffProfile: { select: { id: true } } }, orderBy: [{ username: "asc" }, { email: "asc" }] })
       ]);
-      return res.json({ departments, accounts: accounts.map(({ id, email, staffProfile }) => ({ id, email, linked: Boolean(staffProfile) })) });
+      return res.json({ departments, accounts: accounts.map(({ id, email, username, isActive, mustChangePassword, staffProfile }) => ({ id, email, username, isActive, mustChangePassword, linked: Boolean(staffProfile) })) });
     } catch (error) { return apiError(res, error, "STAFF OPTIONS ERROR"); }
   });
 
@@ -194,6 +194,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     if (Object.hasOwn(input, "userId") || !existing) {
       const userId = input.userId == null || input.userId === "" ? null : clean(input.userId);
       if (input.userId != null && input.userId !== "" && !userId) return { error: "Linked account is invalid." };
+      if (existing?.userId && userId !== existing.userId) return { error: "A linked account cannot be removed or replaced from profile editing." };
       if (userId && checkLinkedAccount) {
         const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true } });
         if (!user || user.role !== "STAFF") return { error: "Only an existing STAFF account can be linked." };
@@ -242,6 +243,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
       if (appointments.conflict) return res.status(409).json({ error: appointments.conflict });
       const saved = await prisma.$transaction(async tx => {
         const item = await tx.staffProfile.update({ where: { id: existing.id }, data: profile.value });
+        if (!existing.userId && item.userId) await tx.accountAudit.create({ data: { targetUserId: item.userId, actorUserId: req.user.sub, action: "ACCOUNT_LINKED", reason: `Linked staff profile ${item.id}.` } });
         if (appointments.value !== undefined) {
           const retained = appointments.value.filter(appointment => appointment.id).map(appointment => appointment.id);
           await tx.staffAppointment.deleteMany({ where: { staffProfileId: item.id, ...(retained.length ? { id: { notIn: retained } } : {}) } });
@@ -299,6 +301,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
       if (checkedAppointments.conflict) return res.status(409).json({ error: checkedAppointments.conflict });
       const saved = await prisma.$transaction(async tx => {
         const item = await tx.staffProfile.create({ data: checkedProfile.value });
+        if (item.userId) await tx.accountAudit.create({ data: { targetUserId: item.userId, actorUserId: req.user.sub, action: "ACCOUNT_LINKED", reason: `Linked staff profile ${item.id}.` } });
         for (const appointment of checkedAppointments.value || []) {
           const { id, ...data } = appointment;
           if (id) throw new Error("New staff profiles cannot reference existing appointment IDs.");
@@ -358,6 +361,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
           id: true, studentId: true, firstName: true, middleName: true, lastName: true,
           dateOfBirth: true, gender: true, email: true, phone: true, address: true,
           photoUrl: true, status: true, userId: true, createdAt: true, updatedAt: true,
+          user: { select: { id: true, username: true, email: true, role: true, isActive: true, mustChangePassword: true, createdAt: true } },
           enrollments: {
             include: {
               class: { select: { id: true, name: true, level: true } },
@@ -381,6 +385,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         ...student,
         hasPortalAccount: Boolean(student.userId),
         userId: undefined,
+        portalAccount: student.user,
         currentEnrollment,
         ...(academicRecords ? { academicRecords } : {})
       });

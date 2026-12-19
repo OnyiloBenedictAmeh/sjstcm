@@ -188,6 +188,11 @@ async function api(url, options = {}) {
 
   if (response.status === 403) {
 
+    if (data.code === "PASSWORD_CHANGE_REQUIRED") {
+      window.location.replace("/account/change-password.html");
+      throw new Error("Change your temporary password to continue.");
+    }
+
     showLockedDoor();
 
     throw new Error(
@@ -295,6 +300,11 @@ async function loadCurrentUser() {
   currentUser =
     await api("/api/auth/me");
 
+  if (currentUser.mustChangePassword) {
+    window.location.replace("/account/change-password.html");
+    return;
+  }
+
   if ($("#create-alumni")) $("#create-alumni").hidden = !alumniCan("ALUMNI_MANAGE");
   if ($("#create-class-set")) $("#create-class-set").hidden = !alumniCan("ALUMNI_MANAGE");
   const requestNav = document.querySelector('[data-section="requests"]');
@@ -340,6 +350,7 @@ async function loadCurrentUser() {
     if (quick) quick.hidden = !allowed;
   }
   if ($("#add-student-button")) $("#add-student-button").hidden = !canStudentsManage;
+  if ($("#student-bulk-account-panel")) $("#student-bulk-account-panel").hidden = !canStudentsManage;
   if ($("#add-staff-button")) $("#add-staff-button").hidden = !canStaffManage;
   if ($("#add-class-btn")) $("#add-class-btn").hidden = !canAcademicsManage;
   if ($("#edit-class-btn")) $("#edit-class-btn").hidden = !canAcademicsManage;
@@ -779,6 +790,33 @@ async function loadOverview() {
 let studentSearchTimer = null;
 let studentPage = 1;
 
+function showAccountCredentials(title, rows) {
+  const modal = $("#account-credentials-modal"), host = $("#account-credentials-content");
+  if (!modal || !host || !rows?.length) return;
+  $("#account-credentials-title").textContent = title;
+  host.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student / staff</th><th>Username</th><th>Temporary password</th></tr></thead><tbody>${rows.map(row => `<tr><td>${escapeHTML(row.name || row.studentId || title)}</td><td>${escapeHTML(row.username)}</td><td><code>${escapeHTML(row.password)}</code></td></tr>`).join("")}</tbody></table></div><p class="muted">Last login: not recorded by this system.</p>`;
+  modal.classList.remove("hidden");
+}
+
+$("#account-credentials-modal")?.addEventListener("click", event => {
+  if (event.target === event.currentTarget || event.target.closest("[data-close-account-credentials]")) event.currentTarget.classList.add("hidden");
+});
+$("#print-account-credentials")?.addEventListener("click", () => {
+  const popup = window.open("", "_blank");
+  if (!popup) return showToast("Allow pop-ups to print the one-time credentials.", "error");
+  const title = escapeHTML($("#account-credentials-title")?.textContent || "Portal credentials");
+  const table = $("#account-credentials-content")?.querySelector("table")?.outerHTML || "";
+  popup.document.write(`<!doctype html><html><head><title>${title}</title><style>body{font:14px Arial,sans-serif;padding:24px;color:#172c45}table{width:100%;border-collapse:collapse}th,td{border:1px solid #8795a6;padding:8px;text-align:left}h1{font-size:20px}code{font-size:16px}</style></head><body><h1>${title}</h1><p>Temporary credentials · require password change at first login</p>${table}</body></html>`);
+  popup.document.close(); popup.focus(); popup.print();
+});
+
+async function changePortalAccount(profileType, profileId, action) {
+  const base = profileType === "staff" ? `/api/admin/staff/${encodeURIComponent(profileId)}/account` : `/api/admin/students/${encodeURIComponent(profileId)}/account`;
+  const result = await api(`${base}${action ? `/${action}` : ""}`, { method: "POST", body: "{}" });
+  if (result.initialCredentials) showAccountCredentials("Temporary portal credentials", [{ name: result.name || result.studentId || profileType, ...result.initialCredentials }]);
+  return result;
+}
+
 
 async function loadStudents(query = "", page = studentPage) {
 
@@ -853,6 +891,14 @@ async function loadStudents(query = "", page = studentPage) {
 
         const fullName =
           studentFullName(student);
+        const portalAccount = student.user;
+        const canManageAccounts = currentUser?.role === "ADMIN" || alumniCan("STUDENTS_MANAGE");
+        const accountActions = !canManageAccounts ? "" : !portalAccount
+          ? `<button type="button" class="table-action" data-student-account-action="create" data-student-id="${escapeHTML(student.id)}">Create account</button>`
+          : `<button type="button" class="table-action" data-student-account-action="reset-password" data-student-id="${escapeHTML(student.id)}">Reset password</button><button type="button" class="table-action" data-student-account-action="${portalAccount.isActive ? "deactivate" : "activate"}" data-student-id="${escapeHTML(student.id)}">${portalAccount.isActive ? "Deactivate" : "Activate"}</button>`;
+        const accountStatus = portalAccount
+          ? `<span class="status-badge ${portalAccount.isActive ? "active" : "inactive"}">${portalAccount.isActive ? "Active" : "Inactive"}</span><small>${escapeHTML(portalAccount.username || "Account created")}${portalAccount.mustChangePassword ? " · Password change required" : ""}</small>${accountActions}`
+          : `<span class="muted">Not created</span>${accountActions}`;
 
 
         return `
@@ -921,6 +967,7 @@ async function loadStudents(query = "", page = studentPage) {
 
             </td>
 
+            <td>${accountStatus}</td>
 
             <td>
 
@@ -968,6 +1015,11 @@ async function loadStudents(query = "", page = studentPage) {
       });
 
     $$("[data-action='view-student']").forEach(button => button.addEventListener("click", () => openAdminStudentProfile(button.dataset.studentId)));
+    table.querySelectorAll("[data-student-account-action]").forEach(button => button.addEventListener("click", async () => {
+      button.disabled = true;
+      try { await changePortalAccount("student", button.dataset.studentId, button.dataset.studentAccountAction); showToast("Student portal account updated."); await loadStudents(query, studentPage); }
+      catch (error) { button.disabled = false; showToast(error.message, "error"); }
+    }));
     const pagination = $("#student-pagination");
     if (pagination) pagination.innerHTML = Number(result.pages || 1) > 1 ? `<button class="button secondary" type="button" data-page="${studentPage - 1}" ${studentPage <= 1 ? "disabled" : ""}>Previous</button><span>Page ${studentPage} of ${result.pages}</span><button class="button secondary" type="button" data-page="${studentPage + 1}" ${studentPage >= result.pages ? "disabled" : ""}>Next</button>` : "";
     pagination?.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => loadStudents(query, Number(button.dataset.page))));
@@ -1075,6 +1127,8 @@ async function loadStudentFormOptions() {
     fill("#student-class-filter", classes, "All classes");
     fill("#student-session-filter", sessions, "All sessions");
     fill("#class-session-filter", sessions, "Current session");
+    fill("#bulk-account-class", classes, "Choose a class");
+    fill("#bulk-account-session", sessions, "Choose a session");
 
 
   } catch (error) {
@@ -1086,6 +1140,19 @@ async function loadStudentFormOptions() {
 
   }
 }
+
+$("#bulk-provision-student-accounts")?.addEventListener("click", async event => {
+  const button = event.currentTarget, classId = $("#bulk-account-class")?.value, sessionId = $("#bulk-account-session")?.value;
+  if (!classId || !sessionId) return setMessage("#bulk-account-status", "Choose a class and session.", "error");
+  button.disabled = true;
+  try {
+    const result = await api("/api/admin/students/accounts/provision-class", { method: "POST", body: JSON.stringify({ classId, sessionId }) });
+    if (result.credentials?.length) showAccountCredentials(`Class portal credentials · ${result.credentials.length} account(s)`, result.credentials);
+    setMessage("#bulk-account-status", `${result.credentials?.length || 0} account(s) created; ${result.alreadyHadAccount?.length || 0} student(s) already had accounts.`, "success");
+    await loadStudents($("#student-search")?.value.trim() || "", studentPage);
+  } catch (error) { setMessage("#bulk-account-status", error.message, "error"); }
+  finally { button.disabled = false; }
+});
 
 
 // ============================================================
@@ -1267,6 +1334,8 @@ $("#add-student-form")
           );
 
         }
+
+        if (result.initialCredentials) showAccountCredentials("New student portal credentials", [{ name: `${result.firstName || ""} ${result.lastName || ""}`.trim() || "Student", ...result.initialCredentials }]);
 
 
         setMessage(
@@ -4144,7 +4213,7 @@ function initializeTickerManagement() {
   document.getElementById("cancel-ticker-item")?.addEventListener("click", () => form.classList.add("hidden"));
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const id = form.elements.id.value;
+    let id = form.elements.id.value;
     const payload = { headline: form.elements.headline.value.trim(), destinationUrl: form.elements.destinationUrl.value.trim(), priority: Number(form.elements.priority.value), isActive: form.elements.isActive.checked, startsAt: form.elements.startsAt.value ? new Date(form.elements.startsAt.value).toISOString() : null, expiresAt: form.elements.expiresAt.value ? new Date(form.elements.expiresAt.value).toISOString() : null };
     try { await api(id ? `${tickerEndpoint}/${encodeURIComponent(id)}` : tickerEndpoint, { method: id ? "PUT" : "POST", body: JSON.stringify(payload) }); form.classList.add("hidden"); await loadTickerAdmin(); showToast(`Ticker headline ${id ? "updated" : "created"}.`); }
     catch (error) { setMessage("#ticker-form-status", error.message || "Unable to save ticker headline.", "error"); }
@@ -5335,7 +5404,9 @@ function renderStaff() {
   if (!staffItems.length) { host.innerHTML = '<p class="empty-state">No staff profiles match this search.</p>'; return; }
   host.innerHTML = `<div class="table-wrap"><table class="data-table staff-table"><thead><tr><th>Staff member</th><th>Employment</th><th>Verification</th><th>Positions and departments</th><th>Portal account</th><th>Actions</th></tr></thead><tbody>${staffItems.map(item => {
     const positions = (item.appointments || []).map(appointment => `<li><strong>${escapeHTML(appointment.position)}</strong><small>${escapeHTML(appointment.department?.name || appointment.departmentLabel || "No department")}${appointment.isCurrent ? " · Current" : ""}${appointment.startYear || appointment.endYear ? ` · ${escapeHTML(appointment.startYear || "?")}–${escapeHTML(appointment.endYear || (appointment.isCurrent ? "present" : "?"))}` : ""}</small></li>`).join("") || '<li class="muted">No positions recorded</li>';
-    const account = item.user ? escapeHTML(item.user.email) : "Not linked";
+    const account = item.user
+      ? `<span class="status-badge ${item.user.isActive ? "active" : "inactive"}">${item.user.isActive ? "Active" : "Inactive"}</span><small>${escapeHTML(item.user.username || item.user.email || "Staff account")}</small>${item.user.mustChangePassword ? "<small>Password change required</small>" : ""}${staffCanManage() ? `<button type="button" class="table-action" data-staff-account-action="reset-password" data-staff-id="${escapeHTML(item.id)}">Reset password</button><button type="button" class="table-action" data-staff-account-action="${item.user.isActive ? "deactivate" : "activate"}" data-staff-id="${escapeHTML(item.id)}">${item.user.isActive ? "Deactivate" : "Activate"}</button>` : ""}`
+      : `<span class="muted">Not created</span>${staffCanManage() ? `<button type="button" class="table-action" data-staff-account-action="create" data-staff-id="${escapeHTML(item.id)}">Create account</button>` : ""}`;
     return `<tr><td><strong>${escapeHTML(item.fullName)}</strong><small>${escapeHTML(item.formerStaffId)}</small>${item.formerName ? `<small>Formerly ${escapeHTML(item.formerName)}</small>` : ""}</td><td><span class="status-badge ${String(item.employmentStatus).toLowerCase()}">${escapeHTML(item.employmentStatus)}</span></td><td><span class="status-badge ${String(item.verificationStatus).toLowerCase()}">${escapeHTML(item.verificationStatus.replaceAll("_", " "))}</span></td><td><ul class="staff-position-list">${positions}</ul></td><td>${account}</td><td><button type="button" class="button secondary" data-staff-open="${escapeHTML(item.id)}">${staffCanManage() ? "Edit" : "Details"}</button></td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
@@ -5409,9 +5480,12 @@ function showStaffForm(profile = null) {
     getStaffCreateAttempt().begin();
   }
   const accountSelect = form.elements.userId;
-  accountSelect.innerHTML = '<option value="">No account linked</option>' + staffOptions.accounts.map(account => `<option value="${escapeHTML(account.id)}" ${account.linked && account.id !== profile?.user?.id ? "disabled" : ""}>${escapeHTML(account.email)}${account.linked && account.id !== profile?.user?.id ? " · linked to another profile" : ""}</option>`).join("");
-  if (profile?.user && !staffOptions.accounts.some(account => account.id === profile.user.id)) accountSelect.insertAdjacentHTML("beforeend", `<option value="${escapeHTML(profile.user.id)}">${escapeHTML(profile.user.email)} · linked</option>`);
+  accountSelect.innerHTML = '<option value="">No account linked</option>' + staffOptions.accounts.map(account => `<option value="${escapeHTML(account.id)}" ${account.linked && account.id !== profile?.user?.id ? "disabled" : ""}>${escapeHTML(account.username || account.email || account.id)}${account.linked && account.id !== profile?.user?.id ? " · linked to another profile" : ""}</option>`).join("");
+  if (profile?.user && !staffOptions.accounts.some(account => account.id === profile.user.id)) accountSelect.insertAdjacentHTML("beforeend", `<option value="${escapeHTML(profile.user.id)}">${escapeHTML(profile.user.username || profile.user.email || profile.user.id)} · linked</option>`);
   accountSelect.value = profile?.user?.id || "";
+  const provisionField = $("#staff-provision-account-field");
+  if (provisionField) provisionField.hidden = !staffCanManage() || Boolean(profile?.user);
+  if (form.elements.provisionPortalAccount) form.elements.provisionPortalAccount.checked = false;
   const appointmentHost = $("#staff-appointments");
   appointmentHost.innerHTML = (profile?.appointments || []).map(staffAppointmentRow).join("");
   if (profile && !(profile.appointments || []).length) appointmentHost.innerHTML = '<p class="muted staff-no-appointments">No positions recorded.</p>';
@@ -5458,9 +5532,23 @@ function initializeStaffManagement() {
     const remove = event.target.closest(".staff-remove-appointment");
     if (remove) remove.closest(".staff-appointment-row")?.remove();
   });
+  form?.elements.userId?.addEventListener("change", () => {
+    const provisionField = $("#staff-provision-account-field");
+    if (provisionField) provisionField.hidden = Boolean(form.elements.userId.value);
+  });
   $("#staff-list")?.addEventListener("click", event => {
     const button = event.target.closest("[data-staff-open]");
     if (button) openStaffProfile(button.dataset.staffOpen);
+    const accountButton = event.target.closest("[data-staff-account-action]");
+    if (accountButton) {
+      accountButton.disabled = true;
+      const action = accountButton.dataset.staffAccountAction;
+      const base = `/api/admin/staff/${encodeURIComponent(accountButton.dataset.staffId)}/account`;
+      api(`${base}${action === "create" ? "" : `/${action}`}`, { method: "POST", body: "{}" }).then(result => {
+        if (result.initialCredentials) showAccountCredentials("Staff portal credentials", [{ name: staffItems.find(item => item.id === accountButton.dataset.staffId)?.fullName || "Staff", ...result.initialCredentials }]);
+        showToast("Staff portal account updated."); return loadStaff(staffPage);
+      }).catch(error => { accountButton.disabled = false; showToast(error.message, "error"); });
+    }
   });
   $("#staff-pagination")?.addEventListener("click", event => {
     const button = event.target.closest("[data-staff-page]");
@@ -5500,9 +5588,17 @@ function initializeStaffManagement() {
     if (submitButton) submitButton.disabled = true;
     try {
       setMessage("#staff-form-status", id ? "Saving staff profile..." : "Creating staff profile...");
-      await api(id ? `${staffEndpoint}/${encodeURIComponent(id)}` : staffEndpoint, { method: id ? "PUT" : "POST", body: JSON.stringify(payload), ...(headers ? { headers } : {}) });
+      const saved = await api(id ? `${staffEndpoint}/${encodeURIComponent(id)}` : staffEndpoint, { method: id ? "PUT" : "POST", body: JSON.stringify(payload), ...(headers ? { headers } : {}) });
       if (!id) {
         getStaffCreateAttempt().complete();
+        id = saved.id;
+        form.elements.id.value = saved.id;
+        $("#staff-form-title").textContent = "Edit staff profile";
+        $("#staff-form-kicker").textContent = saved.formerStaffId || "STAFF PROFILE";
+      }
+      if (form.elements.provisionPortalAccount.checked && !payload.userId && !saved.user) {
+        const provisioned = await api(`${staffEndpoint}/${encodeURIComponent(saved.id)}/account`, { method: "POST", body: "{}" });
+        if (provisioned.initialCredentials) showAccountCredentials("Staff portal credentials", [{ name: saved.fullName, ...provisioned.initialCredentials }]);
       }
       $("#staff-form-panel").classList.add("hidden");
       showToast(`Staff profile ${id ? "updated" : "created"}.`);
@@ -5887,7 +5983,62 @@ async function initializeResultData() {
   if (resultCanReview()) jobs.push(loadResultReview(), loadPublicationControls());
   if (resultCanReview() || resultCanManage()) jobs.push(loadBroadsheetClasses());
   await Promise.all(jobs);
+  initializeMarksheetControls();
 }
+
+function initializeMarksheetControls() {
+  const sessionSelect = $("#marksheet-session"), classSelect = $("#marksheet-class");
+  if (!sessionSelect || !classSelect) return;
+  const sessions = currentUser?.role === "ADMIN" ? (window.adminSessions || []) : [...new Map(resultState.assignments.map(row => [row.sessionId, row.session])).values()];
+  const classes = currentUser?.role === "ADMIN" ? (window.adminClasses || []) : [...new Map(resultState.assignments.map(row => [row.classId, row.class])).values()];
+  setSelectOptions(sessionSelect, sessions, row => row.name, "Choose a session");
+  setSelectOptions(classSelect, classes, row => row.name, "Choose a class");
+  const keepSession = resultState.assignments.find(row => row.id === $("#teacher-assignment-select")?.value)?.sessionId;
+  const keepClass = resultState.assignments.find(row => row.id === $("#teacher-assignment-select")?.value)?.classId;
+  if (keepSession) sessionSelect.value = keepSession;
+  if (keepClass) classSelect.value = keepClass;
+}
+
+$("#marksheet-download")?.addEventListener("click", async () => {
+  const classId = $("#marksheet-class")?.value, sessionId = $("#marksheet-session")?.value, term = $("#marksheet-term")?.value;
+  if (!classId || !sessionId || !term) return setMessage("#marksheet-status", "Choose a session, class and term.", "error");
+  try {
+    const query = new URLSearchParams({ classId, sessionId, term });
+    const response = await fetch(`/api/teacher/results/marksheet?${query}`, { credentials: "include" });
+    if (!response.ok) { let payload = {}; try { payload = await response.json(); } catch {} throw new Error(payload.error || "Unable to download marksheet."); }
+    const blob = await response.blob(), url = URL.createObjectURL(blob), link = document.createElement("a");
+    link.href = url; link.download = `SJSTCM-${classId}-${term}-marksheet.xlsx`; link.click(); URL.revokeObjectURL(url);
+    setMessage("#marksheet-status", "Excel marksheet downloaded.", "success");
+  } catch (error) { setMessage("#marksheet-status", error.message, "error"); }
+});
+
+$("#marksheet-upload-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget, file = form.elements.workbook.files?.[0], host = $("#marksheet-preview");
+  if (!file) return setMessage("#marksheet-status", "Choose a completed .xlsx workbook.", "error");
+  try {
+    const body = new FormData(); body.append("workbook", file);
+    const preview = await api("/api/teacher/results/marksheet/preview", { method: "POST", body });
+    const rejectedHtml = preview.rejected.map(row => `<tr><td>${row.row ?? "—"}</td><td>${escapeHTML(row.studentId || "—")}</td><td>Rejected</td><td>${escapeHTML(row.reasons.join(" "))}</td></tr>`).join("");
+    const acceptedHtml = preview.accepted.map(row => `<tr><td>${row.row}</td><td>${escapeHTML(row.studentId)}</td><td>Accepted · ${row.subjects.length} subject(s)</td><td>${escapeHTML(row.subjects.map(subject => `${subject.subjectId}: CA ${subject.caTotal}/40, Exam ${subject.exam}/60, Total ${subject.total}/100`).join("; "))}</td></tr>`).join("");
+    const warningHtml = preview.warnings.map(row => `<tr><td>${row.row}</td><td>${escapeHTML(row.studentId)}</td><td>Warning</td><td>${escapeHTML(row.reason)}</td></tr>`).join("");
+    host.innerHTML = `<h4>Import preview · ${escapeHTML(preview.class)} · ${escapeHTML(preview.session)} · ${escapeHTML(preview.term)}</h4><p>${preview.accepted.length} accepted student row(s); ${preview.rejected.length} rejected row(s); ${preview.warnings.length} warning(s).</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student ID</th><th>Status</th><th>Details</th></tr></thead><tbody>${acceptedHtml}${rejectedHtml}${warningHtml}</tbody></table></div>${preview.canConfirm ? `<button class="button" type="button" data-marksheet-confirm="${escapeHTML(preview.previewToken)}">Confirm import as drafts</button><p class="muted">For confirmation, the same workbook is uploaded again and checked against current records.</p>` : "<p class=\"form-status\">Correct rejected rows and upload the workbook again. No scores have been imported.</p>"}`;
+    setMessage("#marksheet-status", "Preview ready. Confirm only after reviewing every accepted score and warning.", "success");
+  } catch (error) { host.innerHTML = ""; setMessage("#marksheet-status", error.message, "error"); }
+});
+
+$("#marksheet-preview")?.addEventListener("click", async event => {
+  const button = event.target.closest("[data-marksheet-confirm]"); if (!button) return;
+  button.disabled = true;
+  try {
+    const file = $("#marksheet-upload-form")?.elements.workbook.files?.[0];
+    if (!file) throw new Error("Select the same workbook used for the preview, then upload it again.");
+    const body = new FormData(); body.append("workbook", file);
+    const result = await api("/api/teacher/results/marksheet/confirm", { method: "POST", headers: { "X-Marksheet-Preview-Token": button.dataset.marksheetConfirm }, body });
+    setMessage("#marksheet-status", `${result.imported} score(s) imported as drafts. Continue through the existing submission and review workflow.`, "success");
+    button.remove();
+  } catch (error) { button.disabled = false; setMessage("#marksheet-status", error.message, "error"); }
+});
 
 async function loadBroadsheetClasses() {
   const classes = window.adminClasses || [];
@@ -6134,6 +6285,7 @@ async function initializeAdmin() {
   try {
 
     await loadCurrentUser();
+    if (currentUser?.mustChangePassword) return;
 
     initializeFormMasterUI();
     initializeFormMasterAdminUI();

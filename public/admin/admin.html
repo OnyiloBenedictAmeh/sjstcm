@@ -399,6 +399,13 @@
             </button>
           </div>
 
+          <article class="panel" id="student-bulk-account-panel">
+            <div class="panel-header"><div><span class="panel-kicker">PORTAL ACCOUNTS</span><h3>Provision accounts for an enrolled class</h3></div></div>
+            <p class="muted">Creates accounts only for students without a linked account. Permanent Student IDs are used as usernames.</p>
+            <div class="content-toolbar"><label><span>Class</span><select id="bulk-account-class"></select></label><label><span>Academic session</span><select id="bulk-account-session"></select></label><button class="button secondary" type="button" id="bulk-provision-student-accounts">Provision missing accounts</button></div>
+            <p id="bulk-account-status" class="form-status" role="status"></p>
+          </article>
+
           <article class="panel">
             <div class="toolbar student-toolbar">
               <div class="search-box">
@@ -441,13 +448,15 @@
 
                     <th>Session</th>
 
+                    <th>Portal account</th>
+
                     <th>Actions</th>
                   </tr>
                 </thead>
 
                 <tbody id="students-table-body">
                   <tr>
-                    <td colspan="6" class="table-state">Loading students...</td>
+                    <td colspan="7" class="table-state">Loading students...</td>
                   </tr>
                 </tbody>
               </table>
@@ -527,6 +536,7 @@
                 <label><span>Employment status</span><select name="employmentStatus"><option value="CURRENT">Current</option><option value="FORMER">Former</option></select></label>
                 <label><span>Verification status</span><select name="verificationStatus"><option value="PENDING">Pending</option><option value="VERIFIED">Verified</option><option value="NEEDS_INFORMATION">Needs information</option><option value="REJECTED">Rejected</option></select></label>
                 <label class="staff-account-field"><span>Existing staff account <small>(optional)</small></span><select name="userId"><option value="">No account linked</option></select><small>Only existing STAFF accounts can be linked. This does not create an account or change a password.</small></label>
+                <label class="check-row" id="staff-provision-account-field"><input name="provisionPortalAccount" type="checkbox"><span>Create a STAFF login after saving this profile</span></label>
               </div>
               <label><span>Biography</span><textarea name="biography" rows="3" maxlength="10000"></textarea></label>
               <label><span>Memories</span><textarea name="memories" rows="3" maxlength="10000"></textarea></label>
@@ -719,7 +729,7 @@
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS REQUIREMENTS</span><h3>Required subjects</h3></div></div><form id="result-requirements-form" class="admin-form"><label><span>Class</span><select name="classId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label><div id="result-requirements-checks" class="result-checks"></div><button class="button" type="submit">Save requirements</button><p class="form-status" id="result-requirements-status" role="status"></p></form></article>
           </div></div>
           <div class="result-pane" data-result-pane="assignments"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">STAFFING</span><h3>Teaching assignments</h3></div></div><form id="result-assignment-form" class="admin-form result-assignment-form"><div class="form-grid"><label><span>Current staff member</span><select name="staffProfileId" required></select></label><label><span>Class</span><select name="classId" required></select></label><label><span>Subject</span><select name="subjectId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label></div><button class="button" type="submit">Assign teacher</button><p class="form-status" id="result-assignment-status" role="status"></p></form><div id="result-assignment-list"></div></article></div>
-          <div class="result-pane" data-result-pane="workspace"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">TEACHER WORKSPACE</span><h3>Assigned classes and score entry</h3></div></div><div class="content-toolbar"><label><span>Assignment</span><select id="teacher-assignment-select"></select></label><label><span>Result period</span><select id="teacher-period-select"></select></label><button class="button secondary" id="teacher-roster-load" type="button">Open roster</button></div><div id="teacher-result-status" class="form-status" role="status"></div><div id="teacher-roster"></div></article></div>
+          <div class="result-pane" data-result-pane="workspace"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">TEACHER WORKSPACE</span><h3>Assigned classes and score entry</h3></div></div><div class="content-toolbar"><label><span>Assignment</span><select id="teacher-assignment-select"></select></label><label><span>Result period</span><select id="teacher-period-select"></select></label><button class="button secondary" id="teacher-roster-load" type="button">Open roster</button></div><div id="teacher-result-status" class="form-status" role="status"></div><div id="teacher-roster"></div><section class="marksheet-tools"><h4>Offline class marksheet</h4><p>Download official student and registration data, enter scores in Excel, then preview and confirm the completed workbook.</p><div class="content-toolbar"><label><span>Academic session</span><select id="marksheet-session"></select></label><label><span>Class</span><select id="marksheet-class"></select></label><label><span>Term</span><select id="marksheet-term"><option value="">Choose a term</option><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label><button class="button secondary" id="marksheet-download" type="button">Download Excel Marksheet</button></div><form id="marksheet-upload-form" class="admin-form"><label><span>Completed Excel workbook (.xlsx)</span><input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><button class="button secondary" type="submit">Upload Completed Marksheet</button></form><div id="marksheet-status" class="form-status" role="status"></div><div id="marksheet-preview"></div></section></article></div>
           <div class="result-pane" data-result-pane="review"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">REVIEW QUEUE</span><h3>Submitted results</h3></div><button class="button secondary" id="review-refresh" type="button">Refresh queue</button></div><div id="result-review-queue"></div><div id="result-publication-controls" class="result-publication-controls"></div></article></div>
           <div class="result-pane" data-result-pane="broadsheet"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS SUMMARY</span><h3>Broadsheet</h3></div><button class="button secondary" id="broadsheet-print" type="button">Print broadsheet</button></div><div class="content-toolbar"><label><span>Result period</span><select id="broadsheet-period-select"></select></label><label><span>Class</span><select id="broadsheet-class-select"></select></label><button class="button secondary" id="broadsheet-load" type="button">View broadsheet</button></div><div id="broadsheet-status" class="form-status" role="status"></div><div id="broadsheet-view"></div></article></div>
           <div class="result-pane" data-result-pane="payments"><div class="result-grid">
@@ -1591,6 +1601,8 @@
             </label>
           </div>
 
+          <label class="check-row"><input type="checkbox" name="provisionPortalAccount" value="true" checked><span>Create a student portal account now (username will be the permanent Student ID)</span></label>
+
           <!-- ACTIONS -->
 
           <div class="form-actions">
@@ -1733,6 +1745,10 @@
   ========================================================== -->
 
     <div class="toast" id="toast"></div>
+
+    <div class="modal-backdrop hidden" id="account-credentials-modal">
+      <div class="modal"><div class="modal-header"><div><span class="panel-kicker">ONE-TIME CREDENTIALS</span><h2 id="account-credentials-title">Portal credentials</h2></div><button class="icon-button" type="button" data-close-account-credentials aria-label="Close credentials">×</button></div><p>These temporary credentials are shown only in this response. Give them directly to the account holder and close this panel when finished.</p><div id="account-credentials-content"></div><div class="form-actions"><button type="button" class="button secondary" id="print-account-credentials">Print credentials</button><button type="button" class="button" data-close-account-credentials>Close</button></div></div>
+    </div>
 
     <!-- =========================================================
        JAVASCRIPT
