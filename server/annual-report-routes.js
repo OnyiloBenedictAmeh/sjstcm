@@ -95,8 +95,15 @@ export function registerAnnualReportRoutes(app, prisma, auth, allow, requirePerm
       const profile = await prisma.schoolSettingsCurrent?.findUnique?.({ where: { id: "default" }, include: { version: { select: { config: true } } } });
       const action = currentlyValid ? "VERIFIED" : "CHECKED_INVALID";
       const now = new Date(), windowStart = new Date(Math.floor(now.getTime() / (15 * 60 * 1000)) * (15 * 60 * 1000)), windowEnd = new Date(windowStart.getTime() + 15 * 60 * 1000);
-      const priorCheck = await prisma.annualReportVerificationAudit.findFirst?.({ where: { reportId: row.id, actorUserId: null, action, createdAt: { gte: windowStart, lt: windowEnd } }, select: { id: true } });
-      if (!priorCheck) await prisma.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action, reason: "Public report verification check (one audit event per report and 15-minute window).", details: { windowStart: windowStart.toISOString(), aggregated: true } } });
+      try {
+        await prisma.$transaction(async tx => {
+          const priorCheck = await tx.annualReportVerificationAudit.findFirst({ where: { reportId: row.id, actorUserId: null, action, createdAt: { gte: windowStart, lt: windowEnd } }, select: { id: true } });
+          if (!priorCheck) await tx.annualReportVerificationAudit.create({ data: { reportId: row.id, actorUserId: null, action, reason: "Public report verification check (one audit event per report and 15-minute window).", details: { windowStart: windowStart.toISOString(), aggregated: true } } });
+        }, { isolationLevel: "Serializable" });
+      } catch (error) {
+        // A concurrent request may have inserted the same report/window event first.
+        if (error?.code !== "P2034") throw error;
+      }
       return res.json({ authentic: currentlyValid, currentlyValid, schoolName: profile?.version?.config?.schoolProfile?.name || "St. Joseph's Science and Technical College", studentName: [row.student.firstName, row.student.middleName, row.student.lastName].filter(Boolean).join(" "), maskedStudentId: maskStudentId(row.student.studentId), class: row.class.name, session: row.session.name, reportType: row.reportType, publicationStatus: row.status, verificationStatus: currentlyValid ? "VALID" : row.status !== "PUBLISHED" ? row.status : "INVALID", publishedAt: row.publishedAt, verifiedAt: new Date().toISOString() });
     } catch { return fail(res, "Unable to verify this report right now.", 500); }
   });
