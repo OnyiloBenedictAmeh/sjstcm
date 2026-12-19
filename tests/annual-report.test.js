@@ -81,6 +81,7 @@ test("published reference resolves to safe public details and revocation invalid
 test("public annual report verification is endpoint rate limited", async t => {
   const record = { id: "limited-report", reference: "ZxCvBn0123456789abcdefghijklmnop", status: "PUBLISHED", invalidatedAt: null, studentId: "student", sessionId: "session", classId: "class", sourceResultPeriodIds: ["period"] };
   const prisma = {
+    $transaction: async callback => callback(prisma),
     annualReportVerification: { findUnique: async () => ({ ...record, student: { studentId: "ST-123456", firstName: "A", middleName: null, lastName: "B" }, class: { name: "JSS 1" }, session: { name: "2026/2027" } }) },
     annualReportVerificationAudit: { findFirst: async () => ({ id: "sampled" }), create: async () => ({}) },
     resultPeriod: { findMany: async () => [{ id: "period" }] }
