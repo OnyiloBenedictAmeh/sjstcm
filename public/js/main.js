@@ -239,12 +239,17 @@ function newsCard(news) {
         ${excerptText.length > 180 ? "…" : ""}
       </p>
 
-      <a class="button secondary" href="#department-activity-gallery" data-department-gallery="${esc(department.name)}">View activities &amp; gallery</a>
-
     </article>
 
   `;
 
+}
+
+function renderNewsCards(items) {
+  return items.map(item => {
+    try { return item && typeof item === "object" ? newsCard(item) : ""; }
+    catch (error) { console.error("NEWS CARD RENDER ERROR:", error); return ""; }
+  }).join("");
 }
 
 
@@ -283,7 +288,7 @@ async function loadNews() {
       if (featured) featured.hidden = true;
       const listContainer = $("#all-news");
       if (listContainer) listContainer.hidden = true;
-      const article = items.find(item => item.slug === requestedSlug || item.id === requestedSlug);
+      const article = items.find(item => item && typeof item === "object" && (item.slug === requestedSlug || item.id === requestedSlug));
 
       if (article) {
         const date = article.publishedAt ? formatDate(article.publishedAt) : "";
@@ -308,10 +313,7 @@ async function loadNews() {
       setHTML(
         "#news-list",
         items.length
-          ? items
-              .slice(0, 3)
-              .map(newsCard)
-              .join("")
+          ? renderNewsCards(items.slice(0, 3))
           : emptyCard(
               "News",
               "No news has been published yet."
@@ -324,7 +326,7 @@ async function loadNews() {
     if (allList) {
 
       if (featured && items.length && !requestedSlug) {
-        featured.innerHTML = `<div class="section-heading"><div><span class="eyebrow">FEATURED UPDATE</span></div></div>${newsCard(items[0])}`;
+        featured.innerHTML = `<div class="section-heading"><div><span class="eyebrow">FEATURED UPDATE</span></div></div>${renderNewsCards([items[0]])}`;
       } else if (featured && !items.length) {
         featured.innerHTML = emptyCard("News", "No news articles have been published yet.");
       }
@@ -332,10 +334,7 @@ async function loadNews() {
       setHTML(
         "#all-news",
         items.length > (featured ? 1 : 0)
-          ? items
-              .slice(featured ? 1 : 0)
-              .map(newsCard)
-              .join("")
+          ? renderNewsCards(items.slice(featured ? 1 : 0))
           : items.length && featured
             ? `<p class="empty">More school updates will appear here.</p>`
           : emptyCard(

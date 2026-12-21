@@ -342,8 +342,11 @@ export function registerContentRoutes(app, prisma, auth, requirePermission, uplo
     if (!req.file && !update) return fail(res, "Upload at least one image.");
     let uploadedAsset;
     try {
-      const department = await findDepartment(departmentName);
-      if (!department) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Department not found." }); }
+      const department = await findDepartment(departmentName) || await prisma.department.upsert({
+        where: { name: departmentName },
+        update: {},
+        create: { name: departmentName, description: "Department information is maintained by the school." }
+      });
       const old = update ? await prisma.departmentGalleryPhoto.findFirst({ where: { id: req.params.id, departmentId: department.id } }) : null;
       if (update && !old) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Photo not found in this department." }); }
       uploadedAsset = await fileUrl(req);

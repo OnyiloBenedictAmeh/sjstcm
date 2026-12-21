@@ -41,7 +41,7 @@ function model(name) {
     create: async ({ data }) => { if ((name === "news" && state.news.some(x => x.slug === data.slug)) || (name === "department" && state.department.some(x => x.name === data.name))) { const error = new Error("conflict"); error.code = "P2002"; throw error; } const row = { id: `${name}-${Date.now()}-${Math.random()}`, createdAt: new Date(), updatedAt: new Date(), ...data }; state[name].push(row); return row; },
     update: async ({ where, data }) => { const row = state[name].find(x => x.id === where.id); if (!row) { const error = new Error("missing"); error.code = "P2025"; throw error; } if (name === "department" && data.name && state.department.some(x => x.id !== row.id && x.name === data.name)) { const error = new Error("conflict"); error.code = "P2002"; throw error; } Object.assign(row, data, { updatedAt: new Date() }); return structuredClone(row); },
     updateMany: async ({ where, data }) => { const rows = state[name].filter(row => matches(row, where)); rows.forEach(row => Object.assign(row, data, { updatedAt: new Date() })); return { count: rows.length }; },
-    upsert: async ({ where, create, update }) => { let row = state[name].find(item => item.key === where.key); if (row) Object.assign(row, update, { updatedAt: new Date() }); else { row = { id: `setting-${Date.now()}`, ...create, updatedAt: new Date() }; state[name].push(row); } return structuredClone(row); },
+    upsert: async ({ where, create, update }) => { let row = state[name].find(item => name === "department" ? item.name === where.name : item.key === where.key); if (row) Object.assign(row, update, { updatedAt: new Date() }); else { row = { id: `${name}-${Date.now()}-${Math.random()}`, ...create, createdAt: new Date(), updatedAt: new Date() }; state[name].push(row); } return structuredClone(row); },
     delete: async ({ where }) => { const index = state[name].findIndex(x => x.id === where.id); if (index < 0) { const error = new Error("missing"); error.code = "P2025"; throw error; } return state[name].splice(index, 1)[0]; }
   };
 }
@@ -157,6 +157,23 @@ test("department galleries enforce ownership, permission, upload validation, pub
     for (const id of createdIds) { const row = state.departmentGalleryPhoto.find(item => item.id === id); if (row) stored.delete(row.imageUrl.split("/").slice(-2).join("/")); }
     state.departmentGalleryPhoto.length = 0; state.department.length = 0; stored.clear();
   }
+});
+
+test("authorized gallery managers can upload to all six official departments even when a directory row was not seeded", async () => {
+  const names = ["Computer Department", "Motor Department", "Welding Department", "Electrical Department", "Building Department", "Fashion Design Department"];
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  for (const department of names) {
+    const form = new FormData();
+    form.set("department", department); form.set("title", `${department} activity`); form.set("activityDate", "2026-12-20");
+    form.set("image", new Blob([png], { type: "image/png" }), "activity.png");
+    const response = await call("/api/admin/department-gallery", { user: "gallerist", method: "POST", body: form });
+    assert.equal(response.status, 201, `${department}: ${await response.clone().text()}`);
+    const photo = await response.json();
+    const linkedDepartment = state.department.find(row => row.id === photo.departmentId);
+    assert.equal(linkedDepartment?.name, department);
+  }
+  assert.deepEqual(state.department.map(row => row.name), names);
+  assert.equal(state.departmentGalleryPhoto.length, names.length);
 });
 
 test("breaking-news public feed filters schedules, sorts priority and exposes only public fields", async () => {

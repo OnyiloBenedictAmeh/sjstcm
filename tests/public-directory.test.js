@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import express from "express";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 import { registerPublicDirectoryRoutes } from "../server/public-directory-routes.js";
 
 const events = [
@@ -66,4 +67,21 @@ test("public rendering covers event loading, empty and error states, department 
   assert.match(home, /id="events-list"/);
   assert.match(home, /id="news-list"/);
   assert.match(home, /results published by the school/);
+});
+
+test("news card rendering omits department-only markup and isolates malformed news items", async () => {
+  const main = await readFile(new URL("../public/js/main.js", import.meta.url), "utf8");
+  const start = main.indexOf("function newsCard(news)");
+  const end = main.indexOf("async function loadNews()", start);
+  assert.ok(start >= 0 && end > start);
+  const source = main.slice(start, end);
+  assert.doesNotMatch(source, /department\.name/);
+  const logs = [];
+  const context = { esc: value => String(value ?? ""), contentImageUrl: value => value, formatShortDate: () => "Dec 20, 2026", encodeURIComponent, console: { error: (...args) => logs.push(args) } };
+  vm.runInNewContext(`${source}; globalThis.render = renderNewsCards;`, context);
+  const malformed = Object.defineProperty({}, "title", { get() { throw new Error("bad item"); } });
+  const html = context.render([null, { id: "valid", title: "Valid story", content: "Story text" }, malformed]);
+  assert.match(html, /Valid story/);
+  assert.doesNotMatch(html, /undefined/);
+  assert.equal(logs.length, 1);
 });
