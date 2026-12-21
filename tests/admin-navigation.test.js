@@ -2,11 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const [html, js, css] = await Promise.all([
+const [html, js, css, server, portal] = await Promise.all([
   readFile(new URL("../public/admin/admin.html", import.meta.url), "utf8"),
   readFile(new URL("../public/js/admin.js", import.meta.url), "utf8"),
-  readFile(new URL("../public/css/admin.css", import.meta.url), "utf8")
+  readFile(new URL("../public/css/admin.css", import.meta.url), "utf8"),
+  readFile(new URL("../server/index.js", import.meta.url), "utf8"),
+  readFile(new URL("../public/js/portal.js", import.meta.url), "utf8")
 ]);
+
+test("Admin refresh and direct subpage URLs restore the requested section and preserve navigation history", () => {
+  assert.match(js, /const pathSection = location\.pathname\.match/);
+  assert.match(js, /const requestedSection = decodeURIComponent/);
+  assert.match(js, /window\.addEventListener\("popstate"/);
+  assert.match(js, /window\.history\.pushState\(\{ adminSection: section \}/);
+  assert.match(js, /returnTo=\$\{encodeURIComponent\(returnTo\)\}/);
+  assert.match(portal, /function adminReturnDestination\(\)/);
+  assert.match(portal, /url\.origin === window\.location\.origin && url\.pathname\.startsWith\("\/admin\/"\)/);
+  assert.match(server, /app\.get\("\/admin\/:section"/);
+  assert.match(server, /if \(!ADMIN_SUBPAGE_PATHS\.has\(req\.params\.section\)\) return next\(\)/);
+  assert.match(js, /window\.history\.pushState\(\{ adminSection: section \}/);
+  assert.match(js, /window\.addEventListener\("popstate"/);
+  assert.doesNotMatch(js, /Adding gallery photo\.\.\.[\s\S]{0,500}method:\s*"POST"/);
+  assert.match(js, /const endpoint = contentEndpoints\[type\] \+ \(id \? `\/\$\{encodeURIComponent\(id\)\}` : ""\)/);
+});
 
 test("Admin navigation has unique IDs and a matching section for every navigation target", () => {
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);

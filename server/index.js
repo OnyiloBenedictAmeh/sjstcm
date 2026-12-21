@@ -447,6 +447,12 @@ app.get("/admin/", (_, res) => {
   );
 });
 
+const ADMIN_SUBPAGE_PATHS = new Set(["overview", "students", "staff", "academics", "classes", "alumni", "requests", "news", "events", "gallery", "departments", "department-activities", "homepage-banners", "messages", "settings", "report-sheet", "form-master", "results"]);
+app.get("/admin/:section", (req, res, next) => {
+  if (!ADMIN_SUBPAGE_PATHS.has(req.params.section)) return next();
+  return res.sendFile(path.join(__dirname, "../public/admin/admin.html"));
+});
+
 
 // ============================================================
 // AUTHENTICATION

@@ -176,9 +176,8 @@ async function api(url, options = {}) {
 
 
   if (response.status === 401) {
-
-    window.location.href =
-      "admin/login.html";
+    const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.location.href = `/admin/login.html?returnTo=${encodeURIComponent(returnTo)}&notice=session-expired`;
 
     throw new Error(
       "Authentication required"
@@ -518,6 +517,10 @@ const sectionInfo = {
     title: "Gallery"
   },
 
+  "department-activities": {
+    title: "Department Activities & Gallery"
+  },
+
   departments: {
     title: "Departments"
   },
@@ -558,6 +561,10 @@ function openSection(section) {
   }
   if (section === "results" && !alumniCan("ACADEMICS_MANAGE") && !alumniCan("RESULTS_REVIEW") && !(currentUser?.role === "STAFF" && (alumniCan("RESULTS_ENTRY") || alumniCan("BURSARY_PAYMENTS_MANAGE") || alumniCan("RESULT_CARD_SETTINGS_MANAGE")))) { showLockedDoor(); return; }
   if (section === "homepage-banners" && !canManageHomepageBanners()) { showLockedDoor(); return; }
+  if (section === "department-activities" && currentUser?.role !== "ADMIN" && !alumniCan("GALLERY_MANAGE")) { showLockedDoor(); return; }
+  if (["news", "departments"].includes(section) && currentUser?.role !== "ADMIN" && !alumniCan("CONTENT_VIEW") && !alumniCan("CONTENT_MANAGE")) { showLockedDoor(); return; }
+  if (section === "events" && currentUser?.role !== "ADMIN" && !alumniCan("EVENTS_MANAGE")) { showLockedDoor(); return; }
+  if (section === "gallery" && currentUser?.role !== "ADMIN" && !alumniCan("GALLERY_MANAGE")) { showLockedDoor(); return; }
 
 
   $$(".admin-section")
@@ -601,7 +608,18 @@ function openSection(section) {
     top: 0,
     behavior: "smooth"
   });
+  if (!window.__adminRoutingFromHistory) {
+    const url = new URL(window.location.href);
+    url.hash = section;
+    window.history.pushState({ adminSection: section }, "", url);
+  }
 }
+
+window.addEventListener("popstate", () => {
+  window.__adminRoutingFromHistory = true;
+  openSection(location.hash.slice(1) || "overview");
+  window.__adminRoutingFromHistory = false;
+});
 
 
 // ------------------------------------------------------------
@@ -4699,86 +4717,6 @@ $("#event-form")
 
 
 // ============================================================
-// GALLERY FORM
-// ============================================================
-
-$("#gallery-form")
-  ?.addEventListener(
-    "submit",
-    async event => {
-
-      event.preventDefault();
-
-
-      const form =
-        event.currentTarget;
-
-
-      const data =
-        Object.fromEntries(
-          new FormData(form)
-        );
-
-
-      if (!data.title)
-        delete data.title;
-
-
-      if (!data.caption)
-        delete data.caption;
-
-
-      try {
-
-        setMessage(
-          "#gallery-form-status",
-          "Adding gallery photo..."
-        );
-
-
-        await api(
-          "/api/admin/gallery",
-          {
-            method: "POST",
-            body:
-              JSON.stringify(data)
-          }
-        );
-
-
-        setMessage(
-          "#gallery-form-status",
-          "Gallery photo added successfully.",
-          "success"
-        );
-
-
-        showToast(
-          "Gallery photo added."
-        );
-
-
-        form.reset();
-
-
-        await loadOverview();
-
-
-      } catch (error) {
-
-        setMessage(
-          "#gallery-form-status",
-          error.message,
-          "error"
-        );
-
-      }
-
-    }
-  );
-
-
-// ============================================================
 // PUBLIC SETTINGS
 // ============================================================
 
@@ -6293,6 +6231,8 @@ async function initializeAdmin() {
 
     await loadCurrentUser();
     if (currentUser?.mustChangePassword) return;
+    const pathSection = location.pathname.match(/^\/admin\/([^/]+)\/?$/)?.[1];
+    const requestedSection = decodeURIComponent(location.hash.slice(1) || new URLSearchParams(location.search).get("section") || pathSection || "overview");
 
     initializeFormMasterUI();
     initializeFormMasterAdminUI();
@@ -6312,6 +6252,12 @@ async function initializeAdmin() {
     if (currentUser?.role === "ADMIN" && alumniCan("SYSTEM_MANAGE")) initializationJobs.push(loadCentralSettings());
     if (currentUser?.role === "ADMIN" && alumniCan("SYSTEM_MANAGE")) initializationJobs.push(loadReportSheetDesigner());
     await Promise.all(initializationJobs);
+
+    if (sectionInfo[requestedSection]) {
+      window.__adminRoutingFromHistory = true;
+      openSection(requestedSection);
+      window.__adminRoutingFromHistory = false;
+    }
 
     initializeResultUI();
 

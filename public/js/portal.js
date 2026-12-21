@@ -10,6 +10,16 @@ const form =
     "#login-form"
   );
 
+function adminReturnDestination() {
+  const candidate = new URLSearchParams(window.location.search).get("returnTo");
+  if (!candidate) return new URL("admin/", document.baseURI).href;
+  try {
+    const url = new URL(candidate, window.location.origin);
+    if (url.origin === window.location.origin && url.pathname.startsWith("/admin/")) return url.href;
+  } catch { /* Ignore malformed return targets. */ }
+  return new URL("admin/", document.baseURI).href;
+}
+
 async function redirectIfAuthenticated() {
   if (!form) return;
 
@@ -25,7 +35,7 @@ async function redirectIfAuthenticated() {
         : user.role === "ALUMNI"
           ? "alumni/index.html"
           : null;
-    if (destination) window.location.replace(new URL(destination, document.baseURI).href);
+    if (destination) window.location.replace((user.role === "ADMIN" || user.role === "STAFF") ? adminReturnDestination() : new URL(destination, document.baseURI).href);
   } catch {
     // Keep the login form available when session lookup is temporarily unavailable.
   }
@@ -249,8 +259,7 @@ form?.addEventListener(
         result.role === "STAFF"
       ) {
 
-        window.location.href =
-          new URL("admin/", document.baseURI).href;
+        window.location.href = adminReturnDestination();
 
         return;
 

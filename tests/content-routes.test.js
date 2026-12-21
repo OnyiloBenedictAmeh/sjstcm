@@ -1,4 +1,4 @@
-import test, { before, after } from "node:test";
+import test, { before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import multer from "multer";
@@ -40,6 +40,7 @@ function model(name) {
     findFirst: async ({ where = {} } = {}) => { const row = state[name].find(item => matches(item, where)); return row ? structuredClone(row) : null; },
     create: async ({ data }) => { if ((name === "news" && state.news.some(x => x.slug === data.slug)) || (name === "department" && state.department.some(x => x.name === data.name))) { const error = new Error("conflict"); error.code = "P2002"; throw error; } const row = { id: `${name}-${Date.now()}-${Math.random()}`, createdAt: new Date(), updatedAt: new Date(), ...data }; state[name].push(row); return row; },
     update: async ({ where, data }) => { const row = state[name].find(x => x.id === where.id); if (!row) { const error = new Error("missing"); error.code = "P2025"; throw error; } if (name === "department" && data.name && state.department.some(x => x.id !== row.id && x.name === data.name)) { const error = new Error("conflict"); error.code = "P2002"; throw error; } Object.assign(row, data, { updatedAt: new Date() }); return structuredClone(row); },
+    updateMany: async ({ where, data }) => { const rows = state[name].filter(row => matches(row, where)); rows.forEach(row => Object.assign(row, data, { updatedAt: new Date() })); return { count: rows.length }; },
     upsert: async ({ where, create, update }) => { let row = state[name].find(item => item.key === where.key); if (row) Object.assign(row, update, { updatedAt: new Date() }); else { row = { id: `setting-${Date.now()}`, ...create, updatedAt: new Date() }; state[name].push(row); } return structuredClone(row); },
     delete: async ({ where }) => { const index = state[name].findIndex(x => x.id === where.id); if (index < 0) { const error = new Error("missing"); error.code = "P2025"; throw error; } return state[name].splice(index, 1)[0]; }
   };
@@ -54,6 +55,8 @@ const auth = (req, res, next) => { const user = req.get("x-user"); if (!user) re
 const requirePermission = (...required) => (req, res, next) => { const grants = permissions[req.user.sub] || []; if (req.user.role === "ADMIN" || required.every(key => grants.includes(key))) return next(); return res.status(403).json({ error: "FORBIDDEN" }); };
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, ["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) });
 const stored = new Map();
+beforeEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); });
+afterEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); });
 const uploadTools = {
   imageUpload,
   uploadsRoot: "",
@@ -108,10 +111,52 @@ test("news drafts stay private; create, list filter, edit, publish, unpublish an
 
 test("general gallery edit preserves its existing image when title and caption are edited without a replacement upload", async () => {
   const existing = await prisma.galleryPhoto.create({ data: { title: "Workshop", caption: "Before", imageUrl: "https://example.test/gallery/workshop.jpg" } });
-  const edited = await call(`/api/admin/gallery/${existing.id}`, { user: "gallerist", method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Updated workshop", caption: "After", imageUrl: existing.imageUrl }) });
-  assert.equal(edited.status, 200);
-  assert.deepEqual(await edited.json(), { ...existing, title: "Updated workshop", caption: "After", updatedAt: (await prisma.galleryPhoto.findUnique({ where: { id: existing.id } })).updatedAt });
-  assert.equal((await prisma.galleryPhoto.findUnique({ where: { id: existing.id } })).imageUrl, existing.imageUrl);
+  try {
+    const edited = await call(`/api/admin/gallery/${existing.id}`, { user: "gallerist", method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Updated workshop", caption: "After", imageUrl: existing.imageUrl }) });
+    assert.equal(edited.status, 200, await edited.clone().text());
+    const actual = await edited.json();
+    assert.equal(actual.title, "Updated workshop"); assert.equal(actual.caption, "After"); assert.equal(actual.imageUrl, existing.imageUrl);
+    assert.equal(new Date(actual.createdAt).toISOString(), new Date(existing.createdAt).toISOString());
+  } finally {
+    const index = state.galleryPhoto.findIndex(item => item.id === existing.id);
+    if (index >= 0) state.galleryPhoto.splice(index, 1);
+  }
+});
+
+test("department galleries enforce ownership, permission, upload validation, publication, album filtering, editing, deletion and empty states", async () => {
+  state.department.push({ id: "computer-id", name: "Computer Department" }, { id: "motor-id", name: "Motor Department" });
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const upload = async (department, title, album, file = image, mime = "image/png") => {
+    const form = new FormData(); form.set("department", department); form.set("title", title); form.set("caption", `${title} caption`); form.set("album", album); form.set("activityDate", "2026-12-20"); form.set("image", new Blob([file], { type: mime }), "activity.png");
+    return call("/api/admin/department-gallery", { user: "gallerist", method: "POST", body: form });
+  };
+  const createdIds = [];
+  try {
+    assert.equal((await call("/api/admin/department-gallery")).status, 401);
+    assert.equal((await call("/api/admin/department-gallery?department=Computer%20Department", { user: "reader" })).status, 403);
+    assert.equal((await upload("Science Department", "No department", "A")).status, 400);
+    assert.equal((await upload("Computer Department", "Wrong bytes", "A", Buffer.from("bad"))).status, 400);
+    const computerResponse = await upload("Computer Department", "Computer activity", "Robotics"); assert.equal(computerResponse.status, 201); const computer = await computerResponse.json(); createdIds.push(computer.id);
+    const motorResponse = await upload("Motor Department", "Motor activity", "Repairs"); assert.equal(motorResponse.status, 201); const motor = await motorResponse.json(); createdIds.push(motor.id);
+    const publicBefore = await call("/api/departments/Computer%20Department/gallery"); const beforeData = await publicBefore.json();
+    assert.equal(beforeData.photos.length, 0, "draft photos are private");
+    assert.equal((await call("/api/departments/Science%20Department/gallery")).status, 404);
+    await call(`/api/admin/department-gallery/${computer.id}/publication`, { user: "gallerist", method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ department: "Computer Department", isPublished: true }) });
+    await call(`/api/admin/department-gallery/${motor.id}/publication`, { user: "gallerist", method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ department: "Motor Department", isPublished: true }) });
+    const scoped = await (await call("/api/departments/Computer%20Department/gallery")).json();
+    assert.deepEqual(scoped.photos.map(row => row.id), [computer.id]);
+    assert.deepEqual(scoped.albums, ["Robotics"]);
+    const filtered = await (await call("/api/departments/Computer%20Department/gallery?album=Other")).json(); assert.equal(filtered.photos.length, 0);
+    const editForm = new FormData(); editForm.set("department", "Computer Department"); editForm.set("title", "Computer edited"); editForm.set("caption", "Updated caption"); editForm.set("album", "Robotics"); editForm.set("activityDate", "2026-12-19");
+    const edited = await call(`/api/admin/department-gallery/${computer.id}`, { user: "gallerist", method: "PUT", body: editForm }); assert.equal(edited.status, 200, await edited.clone().text());
+    assert.equal((await edited.json()).caption, "Updated caption");
+    assert.equal((await call(`/api/admin/department-gallery/${computer.id}?department=Motor%20Department`, { user: "gallerist", method: "DELETE" })).status, 404);
+    assert.equal((await call(`/api/admin/department-gallery/${computer.id}?department=Computer%20Department`, { user: "gallerist", method: "DELETE" })).status, 200);
+    assert.equal((await (await call("/api/departments/Computer%20Department/gallery")).json()).photos.length, 0);
+  } finally {
+    for (const id of createdIds) { const row = state.departmentGalleryPhoto.find(item => item.id === id); if (row) stored.delete(row.imageUrl.split("/").slice(-2).join("/")); }
+    state.departmentGalleryPhoto.length = 0; state.department.length = 0; stored.clear();
+  }
 });
 
 test("breaking-news public feed filters schedules, sorts priority and exposes only public fields", async () => {
