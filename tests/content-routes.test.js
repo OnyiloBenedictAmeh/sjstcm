@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { registerContentRoutes } from "../server/content-routes.js";
 
 let server, origin, tempRoot;
-const state = { news: [], event: [], department: [], galleryPhoto: [], homepageBanner: [], setting: [] };
+const state = { news: [], event: [], department: [], galleryPhoto: [], departmentGalleryPhoto: [], homepageBanner: [], setting: [] };
 const permissions = { admin: ["ADMIN"], editor: ["CONTENT_VIEW", "CONTENT_MANAGE"], eventer: ["EVENTS_MANAGE"], gallerist: ["GALLERY_MANAGE"], reader: ["CONTENT_VIEW"], none: [] };
 const matches = (row, where = {}) => {
   if (where.AND && !where.AND.every(clause => matches(row, clause))) return false;
@@ -104,6 +104,14 @@ test("news drafts stay private; create, list filter, edit, publish, unpublish an
   assert.equal((await (await call("/api/news?all=true")).json()).some(x => x.id === draft.id), false);
   assert.equal((await call(`/api/admin/news/${draft.id}`, { user: "editor", method: "DELETE" })).status, 200);
   assert.equal((await call("/api/admin/news", { user: "reader" })).status, 403);
+});
+
+test("general gallery edit preserves its existing image when title and caption are edited without a replacement upload", async () => {
+  const existing = await prisma.galleryPhoto.create({ data: { title: "Workshop", caption: "Before", imageUrl: "https://example.test/gallery/workshop.jpg" } });
+  const edited = await call(`/api/admin/gallery/${existing.id}`, { user: "gallerist", method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Updated workshop", caption: "After", imageUrl: existing.imageUrl }) });
+  assert.equal(edited.status, 200);
+  assert.deepEqual(await edited.json(), { ...existing, title: "Updated workshop", caption: "After", updatedAt: (await prisma.galleryPhoto.findUnique({ where: { id: existing.id } })).updatedAt });
+  assert.equal((await prisma.galleryPhoto.findUnique({ where: { id: existing.id } })).imageUrl, existing.imageUrl);
 });
 
 test("breaking-news public feed filters schedules, sorts priority and exposes only public fields", async () => {

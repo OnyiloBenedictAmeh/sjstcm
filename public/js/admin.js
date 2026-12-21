@@ -216,6 +216,7 @@ async function api(url, options = {}) {
 
 
 const permittedAreaDefinitions = [
+  { keys: ["GALLERY_MANAGE"], title: "Department Activities & Gallery", icon: "📸", section: "department-activities" },
   { keys: ["STUDENTS_VIEW", "STUDENTS_MANAGE"], title: "Students", icon: "👨‍🎓", section: "students" },
   { keys: ["STAFF_VIEW", "STAFF_MANAGE"], title: "Staff", icon: "🪪", section: "staff" },
   { keys: ["ACADEMICS_VIEW", "ACADEMICS_MANAGE", "RESULTS_REVIEW"], title: "Academic Records", icon: "📚", section: "academics" },
@@ -4343,6 +4344,12 @@ async function editManagedContent(type, id) {
 function initializeContentManagement() {
   initializeTickerManagement();
   initializeHomepageBannerManagement();
+  const departmentGalleryAllowed = currentUser?.role === "ADMIN" || currentUser?.permissions?.includes("GALLERY_MANAGE");
+  const departmentGallerySection = document.getElementById("section-department-activities");
+  const departmentGalleryNav = document.getElementById("department-activities-nav-item");
+  if (departmentGallerySection) departmentGallerySection.hidden = !departmentGalleryAllowed;
+  if (departmentGalleryNav) departmentGalleryNav.hidden = !departmentGalleryAllowed;
+  if (departmentGalleryAllowed) loadDepartmentGalleryAdmin();
   for (const type of Object.keys(contentEndpoints)) {
     const section = document.getElementById(`section-${type}`);
     const nav = document.querySelector(`[data-section="${type}"]`);
@@ -6340,3 +6347,26 @@ async function initializeAdmin() {
 
 
 initializeAdmin();
+
+const departmentGallerySelect = document.getElementById("department-gallery-department");
+async function loadDepartmentGalleryAdmin() {
+  const host = document.getElementById("department-gallery-admin-list");
+  if (!host || !departmentGallerySelect) return;
+  const department = departmentGallerySelect.value;
+  try {
+    const rows = await api(`/api/admin/department-gallery?department=${encodeURIComponent(department)}`);
+    const album = document.getElementById("department-gallery-album-filter")?.value.trim().toLowerCase();
+    const visible = album ? rows.filter(row => (row.album || "").toLowerCase().includes(album)) : rows;
+    host.innerHTML = visible.length ? visible.map(row => `<article class="content-gallery-card"><img src="${escapeHTML(row.imageUrl)}" alt="${escapeHTML(row.title)}"><div class="content-gallery-copy"><strong>${escapeHTML(row.title)}</strong><p>${escapeHTML(row.caption || "No caption")}</p><small>${escapeHTML(new Date(row.activityDate).toLocaleDateString())} · ${escapeHTML(row.album || "No album")} · ${row.isPublished ? "Published" : "Draft"}</small><div class="content-row-actions"><button type="button" class="button secondary" data-dg-publish="${escapeHTML(row.id)}">${row.isPublished ? "Unpublish" : "Publish"}</button><button type="button" class="button secondary" data-dg-edit="${escapeHTML(row.id)}">Edit caption</button><button type="button" class="button danger" data-dg-delete="${escapeHTML(row.id)}">Delete</button></div></div></article>`).join("") : '<p class="empty-state">No department activity photos yet.</p>';
+    host.querySelectorAll("[data-dg-publish]").forEach(button => button.addEventListener("click", async () => { const row = rows.find(item => item.id === button.dataset.dgPublish); await api(`/api/admin/department-gallery/${row.id}/publication`, { method: "PATCH", body: JSON.stringify({ department, isPublished: !row.isPublished }) }); await loadDepartmentGalleryAdmin(); }));
+    host.querySelectorAll("[data-dg-edit]").forEach(button => button.addEventListener("click", async () => { const row = rows.find(item => item.id === button.dataset.dgEdit); const caption = prompt("Photo caption", row.caption || ""); if (caption === null) return; const form = new FormData(); form.set("department", department); form.set("title", row.title); form.set("caption", caption); form.set("album", row.album || ""); form.set("activityDate", row.activityDate.slice(0, 10)); await api(`/api/admin/department-gallery/${row.id}`, { method: "PUT", body: form }); await loadDepartmentGalleryAdmin(); }));
+    host.querySelectorAll("[data-dg-delete]").forEach(button => button.addEventListener("click", async () => { if (!confirm("Delete this photo?")) return; await api(`/api/admin/department-gallery/${button.dataset.dgDelete}?department=${encodeURIComponent(department)}`, { method: "DELETE" }); await loadDepartmentGalleryAdmin(); }));
+  } catch (error) { host.innerHTML = `<p class="empty-state error">${escapeHTML(error.message)}</p>`; }
+}
+departmentGallerySelect?.addEventListener("change", loadDepartmentGalleryAdmin);
+document.getElementById("department-gallery-album-filter")?.addEventListener("input", loadDepartmentGalleryAdmin);
+document.getElementById("department-gallery-form")?.addEventListener("submit", async event => {
+  event.preventDefault(); const form = event.currentTarget; const status = document.getElementById("department-gallery-status"); const files = [...form.elements.images.files];
+  if (files.some(file => file.size > 4 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type))) { status.textContent = "Use JPG, PNG or WebP images up to 4 MB each."; return; }
+  try { for (const image of files) { const payload = new FormData(); payload.set("department", departmentGallerySelect.value); payload.set("title", form.elements.title.value); payload.set("caption", form.elements.caption.value); payload.set("album", form.elements.album.value); payload.set("activityDate", form.elements.activityDate.value); payload.set("image", image); await api("/api/admin/department-gallery", { method: "POST", body: payload }); } status.textContent = `${files.length} photo(s) uploaded as drafts.`; form.reset(); await loadDepartmentGalleryAdmin(); } catch (error) { status.textContent = error.message; }
+});

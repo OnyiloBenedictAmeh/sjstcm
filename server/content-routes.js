@@ -310,5 +310,70 @@ export function registerContentRoutes(app, prisma, auth, requirePermission, uplo
   app.put("/api/admin/gallery/:id", ...guards("gallery"), upload, saveGallery(true));
   app.delete("/api/admin/gallery/:id", ...guards("gallery"), async (req, res) => { try { const item = await prisma.galleryPhoto.findUnique({ where: { id: req.params.id } }); if (!item) return res.status(404).json({ error: "Gallery entry not found." }); await prisma.galleryPhoto.delete({ where: { id: item.id } }); await removeOwnedImage(item.imageUrl); return res.json({ ok: true }); } catch (e) { return routeError(res, e, "ADMIN GALLERY DELETE ERROR"); } });
 
+  const departmentPhotoGuard = [auth, requirePermission("GALLERY_MANAGE")];
+  const findDepartment = name => isSchoolDepartment(name) ? prisma.department.findUnique({ where: { name } }) : null;
+  app.get("/api/departments/:name/gallery", async (req, res) => {
+    try {
+      const name = decodeURIComponent(req.params.name);
+      const department = await findDepartment(name);
+      if (!department) return res.status(404).json({ error: "Department not found." });
+      const album = clean(req.query.album);
+      const where = { departmentId: department.id, isPublished: true, ...(album ? { album } : {}) };
+      const [photos, albums] = await Promise.all([
+        prisma.departmentGalleryPhoto.findMany({ where, orderBy: [{ activityDate: "desc" }, { createdAt: "desc" }] }),
+        prisma.departmentGalleryPhoto.findMany({ where: { departmentId: department.id, isPublished: true, album: { not: null } }, distinct: ["album"], select: { album: true }, orderBy: { album: "asc" } })
+      ]);
+      return res.set("Cache-Control", "no-store").json({ department: department.name, albums: albums.map(row => row.album).filter(Boolean), photos });
+    } catch (error) { return routeError(res, error, "DEPARTMENT GALLERY PUBLIC ERROR"); }
+  });
+  app.get("/api/admin/department-gallery", ...departmentPhotoGuard, async (req, res) => {
+    try {
+      const name = clean(req.query.department);
+      if (!isSchoolDepartment(name)) return fail(res, "Choose one of the current school departments.");
+      const department = await findDepartment(name);
+      return res.json(department ? await prisma.departmentGalleryPhoto.findMany({ where: { departmentId: department.id }, orderBy: [{ activityDate: "desc" }, { createdAt: "desc" }] }) : []);
+    } catch (error) { return routeError(res, error, "ADMIN DEPARTMENT GALLERY LIST ERROR"); }
+  });
+  const saveDepartmentPhoto = update => async (req, res) => {
+    const departmentName = clean(req.body.department);
+    const title = clean(req.body.title), caption = clean(req.body.caption), album = clean(req.body.album);
+    const date = validDate(req.body.activityDate);
+    if (!isSchoolDepartment(departmentName) || !title || title.length > 180 || caption.length > 2000 || album.length > 120 || !date) { await releaseUnpersistedFile(req); return fail(res, "Choose a department and provide a title and valid activity date. Caption and album limits are 2000 and 120 characters."); }
+    if (!req.file && !update) return fail(res, "Upload at least one image.");
+    let uploadedAsset;
+    try {
+      const department = await findDepartment(departmentName);
+      if (!department) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Department not found." }); }
+      const old = update ? await prisma.departmentGalleryPhoto.findFirst({ where: { id: req.params.id, departmentId: department.id } }) : null;
+      if (update && !old) { await releaseUnpersistedFile(req); return res.status(404).json({ error: "Photo not found in this department." }); }
+      uploadedAsset = await fileUrl(req);
+      const data = { departmentId: department.id, title, caption: caption || null, album: album || null, activityDate: date, ...(uploadedAsset ? { imageUrl: uploadedAsset.photoUrl } : {}) };
+      const item = update ? await prisma.departmentGalleryPhoto.update({ where: { id: old.id }, data }) : await prisma.departmentGalleryPhoto.create({ data: { ...data, imageUrl: uploadedAsset.photoUrl } });
+      if (uploadedAsset && old?.imageUrl) await removeOwnedImage(old.imageUrl);
+      return res.status(update ? 200 : 201).json(item);
+    } catch (error) { if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await releaseUnpersistedFile(req); return routeError(res, error, "ADMIN DEPARTMENT GALLERY SAVE ERROR"); }
+  };
+  app.post("/api/admin/department-gallery", ...departmentPhotoGuard, upload, saveDepartmentPhoto(false));
+  app.put("/api/admin/department-gallery/:id", ...departmentPhotoGuard, upload, saveDepartmentPhoto(true));
+  app.patch("/api/admin/department-gallery/:id/publication", ...departmentPhotoGuard, async (req, res) => {
+    try {
+      const name = clean(req.body.department);
+      if (!isSchoolDepartment(name) || typeof req.body.isPublished !== "boolean") return fail(res, "Department and publication status are required.");
+      const department = await findDepartment(name);
+      const result = await prisma.departmentGalleryPhoto.updateMany({ where: { id: req.params.id, departmentId: department?.id }, data: { isPublished: req.body.isPublished } });
+      return result.count ? res.json({ ok: true, isPublished: req.body.isPublished }) : res.status(404).json({ error: "Photo not found in this department." });
+    } catch (error) { return routeError(res, error, "ADMIN DEPARTMENT GALLERY PUBLICATION ERROR"); }
+  });
+  app.delete("/api/admin/department-gallery/:id", ...departmentPhotoGuard, async (req, res) => {
+    try {
+      const name = clean(req.query.department);
+      if (!isSchoolDepartment(name)) return fail(res, "Choose one of the current school departments.");
+      const department = await findDepartment(name);
+      const item = await prisma.departmentGalleryPhoto.findFirst({ where: { id: req.params.id, departmentId: department?.id } });
+      if (!item) return res.status(404).json({ error: "Photo not found in this department." });
+      await prisma.departmentGalleryPhoto.delete({ where: { id: item.id } }); await removeOwnedImage(item.imageUrl); return res.json({ ok: true });
+    } catch (error) { return routeError(res, error, "ADMIN DEPARTMENT GALLERY DELETE ERROR"); }
+  });
+
   registerHomepageBannerRoutes(app, prisma, auth, requirePermission, uploadTools);
 }
