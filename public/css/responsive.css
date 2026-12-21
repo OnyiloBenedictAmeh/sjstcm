@@ -26,6 +26,26 @@
     grid-template-columns: repeat(2, 1fr);
   }
 
+  .footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 30px 24px;
+    padding-inline: 5%;
+  }
+
+  .footer > div {
+    min-width: 0;
+  }
+
+  .footer > div:first-child {
+    max-width: none;
+  }
+
+  .footer-logo {
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+  }
+
 }
 
 
@@ -280,6 +300,16 @@
     max-width: none;
   }
 
+  .footer > div {
+    min-width: 0;
+  }
+
+  .footer-logo {
+    width: min(58px, 100%);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
   .footer > .footer-connect {
     justify-content: flex-start;
     gap: 14px;
@@ -291,6 +321,14 @@
 
   .footer-socials {
     gap: 8px;
+  }
+
+  .footer small {
+    width: 100%;
+    min-width: 0;
+    text-align: center;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
   }
 
   .gallery-viewer {
