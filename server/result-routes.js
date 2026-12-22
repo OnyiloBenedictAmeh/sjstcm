@@ -598,6 +598,14 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     catch (error) { return fail(res, error, "RESULT PERIOD LIST ERROR"); }
   });
 
+  app.get("/api/admin/results/periods/:periodId/exemptions", ...admin, async (req, res) => {
+    try {
+      const period = await prisma.resultPeriod.findUnique({ where: { id: req.params.periodId } });
+      if (!period) return bad(res, "Result period not found.", 404);
+      return res.json(await prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id }, include: { requirement: { include: { subject: true, class: true } }, authorizedBy: { select: { id: true, email: true, username: true } } }, orderBy: { createdAt: "desc" } }));
+    } catch (error) { return fail(res, error, "RESULT EXEMPTION LIST ERROR"); }
+  });
+
   app.post("/api/admin/results/periods/:periodId/exemptions", ...admin, async (req, res) => {
     const requirementId = idValue(req.body?.requirementId), reason = clean(req.body?.reason);
     if (!requirementId || !reason || reason.length > 1000) return bad(res, "A required-subject ID and reason up to 1000 characters are required.");
@@ -610,6 +618,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         ]);
         if (!period || !requirement) return { missing: true };
         if (period.sessionId !== requirement.sessionId) return { invalidSession: true };
+        if (!await tx.class.findUnique({ where: { id: requirement.classId } })) return { missing: true };
         if (published) return { published: true };
         return { exemption: await tx.resultSubjectExemption.create({ data: { resultPeriodId: period.id, requirementId, reason, authorizedById: req.user.sub } }) };
       });

@@ -171,6 +171,14 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     } catch { return fail(res, "Unable to load official result card.", 500); }
   });
 
+  app.get("/api/admin/results/printing-students", auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE"), async (req, res) => {
+    const query = clean(req.query.q), sessionId = clean(req.query.sessionId);
+    if (query.length < 2 || !sessionId) return fail(res, "Enter at least two characters and choose an academic session.");
+    try {
+      const students = await prisma.student.findMany({ where: { enrollments: { some: { sessionId, status: { in: ["ENROLLED", "PROMOTED"] } } }, OR: [{ studentId: { contains: query, mode: "insensitive" } }, { firstName: { contains: query, mode: "insensitive" } }, { middleName: { contains: query, mode: "insensitive" } }, { lastName: { contains: query, mode: "insensitive" } }] }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true }, orderBy: [{ lastName: "asc" }, { firstName: "asc" }], take: 30 });
+      return res.json(students);
+    } catch { return fail(res, "Unable to search enrolled students.", 500); }
+  });
   app.get("/api/admin/results/card", auth, allow("ADMIN"), requirePermission("ACADEMICS_MANAGE"), async (req, res) => {
     const studentCode = clean(req.query.studentId), sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
     if (!studentCode || !sessionId || !TERMS.has(term)) return fail(res, "Student ID, session and term are required.");
@@ -218,17 +226,19 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     try {
       const period = await prisma.resultPeriod.findUnique({ where: { id: String(resultPeriodId) } });
       if (!period) return fail(res, "Result period not found.", 404);
-      const [requirements, enrollments, submissions, policy] = await Promise.all([
+      const [requirements, exemptions, enrollments, submissions, policy] = await Promise.all([
         prisma.classSubjectRequirement.findMany({ where: { classId: String(classId), sessionId: period.sessionId } }),
+        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: String(classId) } }, select: { requirement: { select: { subjectId: true } } } }),
         prisma.enrollment.findMany({ where: { classId: String(classId), sessionId: period.sessionId, status: "ENROLLED" }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true } } } }),
         prisma.resultSubmission.findMany({ where: { resultPeriodId: String(resultPeriodId), classId: String(classId), status: "APPROVED" }, include: { results: true } }),
         promotionPolicyForPeriod(period)
       ]);
-      const required = requirements.map(row => row.subjectId), results = submissions.flatMap(submission => submission.results);
+      const excluded = exemptions.map(row => row.requirement.subjectId);
+      const required = requirements.map(row => row.subjectId).filter(id => !excluded.includes(id)), results = submissions.flatMap(submission => submission.results);
       return res.json(enrollments.map(enrollment => {
         const applicable = results.filter(row => row.studentId === enrollment.studentId);
         const assessment = assessPromotion({ results: applicable, requiredSubjectIds: required, subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
-        return { enrollmentId: enrollment.id, student: enrollment.student, ...assessment };
+        return { enrollmentId: enrollment.id, student: enrollment.student, excludedSubjectIds: excluded, ...assessment };
       }));
     } catch { return fail(res, "Unable to calculate promotion candidates.", 500); }
   });
@@ -243,9 +253,13 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       if (policy.reviewSettings?.requireReason !== false && reason.length < 4) return fail(res, "A reason of at least four characters is required for this promotion decision.");
       const duplicate = await prisma.promotionDecision.findFirst({ where: { studentId: enrollment.studentId, resultPeriodId, sourceClassId: enrollment.classId } });
       if (duplicate) return fail(res, "A decision already exists for this student and result period.", 409);
-      const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId } });
+      const [requirements, exemptions] = await Promise.all([
+        prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId } }),
+        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: enrollment.classId } }, select: { requirement: { select: { subjectId: true } } } })
+      ]);
       const submissions = await prisma.resultSubmission.findMany({ where: { resultPeriodId, classId: enrollment.classId, status: "APPROVED" }, include: { results: true } });
-      const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
+      const excluded = exemptions.map(row => row.requirement.subjectId);
+      const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.map(row => row.subjectId).filter(id => !excluded.includes(id)), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
       if (action === "APPROVE" && policy.reviewSettings?.allowOverride === false && assessment.eligibility !== "ELIGIBLE") return fail(res, "This policy does not allow approval when results are ineligible or require review.", 409);
       const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
       if (action === "APPROVE") {

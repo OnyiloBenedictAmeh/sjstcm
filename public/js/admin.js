@@ -5627,7 +5627,7 @@ function resultCanReview() { return alumniCan("RESULTS_REVIEW"); }
 async function loadResultPeriods() {
   resultState.periods = await api("/api/admin/results/periods");
   const opts = resultState.periods.map(period => ({ ...period, id: period.id, label: `${period.session?.name || "Session"} · ${resultTermName(period.term)}` }));
-  for (const selector of ["#teacher-period-select", "#broadsheet-period-select"]) setSelectOptions(selector, opts, item => item.label, "Choose a result period");
+  for (const selector of ["#teacher-period-select", "#broadsheet-period-select", "#printing-period-select", '#result-exemption-form [name="periodId"]']) setSelectOptions(selector, opts, item => item.label, "Choose a result period");
   for (const selector of ["#promotion-period-select"]) setSelectOptions(selector, opts, item => item.label, "Choose a result period");
   const list = $("#result-period-list");
   if (list) list.innerHTML = resultState.periods.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Term</th><th>Created</th></tr></thead><tbody>${resultState.periods.map(p => `<tr><td>${escapeHTML(p.session?.name)}</td><td>${escapeHTML(resultTermName(p.term))}</td><td>${escapeHTML(formatDate(p.createdAt))}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No result periods have been created.</p>';
@@ -5782,6 +5782,123 @@ function initializeResultUI() {
     if (tab === "review") loadResultReview().then(loadPublicationControls).catch(error => showToast(error.message, "error"));
   }));
   const sessions = window.adminSessions || [], classes = window.adminClasses || [];
+  document.querySelectorAll('[data-result-tab="printing"]').forEach(node => { node.hidden = currentUser?.role !== "ADMIN"; });
+  setSelectOptions("#printing-class-select", classes, row => row.name, "Choose a class");
+  const batchClassSelect = $("#printing-classes-select");
+  if (batchClassSelect) batchClassSelect.innerHTML = classes.map(row => `<option value="${escapeHTML(row.id)}" selected>${escapeHTML(row.name)}</option>`).join("");
+  setSelectOptions("#printing-session-select", sessions, row => row.name, "Choose an academic session");
+  const updatePrintingPeriods = () => {
+    const sessionId = $("#printing-session-select")?.value, term = $("#printing-term-select")?.value;
+    const filtered = resultState.periods.filter(row => (!sessionId || row.sessionId === sessionId) && (!term || row.term === term));
+    setSelectOptions("#printing-period-select", filtered, row => `${row.session?.name || "Session"} · ${resultTermName(row.term)}`, "Choose a result period");
+    $("#printing-view").innerHTML = "";
+  };
+  $("#printing-session-select")?.addEventListener("change", updatePrintingPeriods);
+  $("#printing-term-select")?.addEventListener("change", updatePrintingPeriods);
+  updatePrintingPeriods();
+  setSelectOptions('#result-exemption-form [name="classId"]', classes, row => row.name, "Choose a class");
+  const refreshTermExemptions = async () => {
+    const form = $("#result-exemption-form"), period = resultState.periods.find(row => row.id === form?.elements.periodId.value), classId = form?.elements.classId.value;
+    if (!period || !classId) return;
+    const requirements = await api(`/api/admin/results/classes/${encodeURIComponent(classId)}/subjects`);
+    const matching = requirements.filter(row => row.sessionId === period.sessionId);
+    setSelectOptions('#result-exemption-form [name="requirementId"]', matching, row => row.subject?.name || row.subjectId, "Choose required subject");
+    const exemptions = await api(`/api/admin/results/periods/${encodeURIComponent(period.id)}/exemptions`);
+    const relevant = exemptions.filter(row => row.requirement.classId === classId);
+    $("#result-exemptions-list").innerHTML = relevant.length ? `<ul>${relevant.map(row => `<li><strong>${escapeHTML(row.requirement.subject.name)}</strong> — Not Taught This Term. ${escapeHTML(row.reason)} <small>Authorised by ${escapeHTML(row.authorizedBy?.name || "Admin")} · ${escapeHTML(formatDateTime(row.createdAt))}</small></li>`).join("")}</ul>` : '<p class="muted">No subjects are marked Not Taught for this class and term.</p>';
+  };
+  for (const selector of ['#result-exemption-form [name="periodId"]', '#result-exemption-form [name="classId"]']) $(selector)?.addEventListener("change", () => refreshTermExemptions().catch(error => showToast(error.message, "error")));
+  $("#result-exemption-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; try { await api(`/api/admin/results/periods/${encodeURIComponent(form.elements.periodId.value)}/exemptions`, { method: "POST", body: JSON.stringify({ requirementId: form.elements.requirementId.value, reason: form.elements.reason.value.trim() }) }); form.elements.reason.value = ""; await refreshTermExemptions(); showToast("Subject marked Not Taught This Term."); } catch (error) { showToast(error.message, "error"); } });
+  $("#printing-open")?.addEventListener("click", async () => { const periodId = $("#printing-period-select").value, classId = $("#printing-class-select").value; if (!periodId || !classId) return setMessage("#printing-status", "Choose a period and class.", "error"); try { const data = await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/broadsheet`); if (!data.published) throw new Error("This class result has not been published."); setSelectOptions("#broadsheet-period-select", resultState.periods, row => `${row.session?.name} · ${resultTermName(row.term)}`, "Choose a result period"); $("#broadsheet-period-select").value = periodId; $("#broadsheet-class-select").value = classId; await loadBroadsheet(); $("#printing-view").innerHTML = $("#broadsheet-view").innerHTML; $("#printing-preview-print").hidden = false; setMessage("#printing-status", "Broadsheet preview is ready. Review it, then print or save as PDF.", "success"); } catch (error) { setMessage("#printing-status", error.message, "error"); } });
+  $("#printing-preview-print")?.addEventListener("click", () => { const popup = window.open("", "_blank"); if (!popup) return setMessage("#printing-status", "Allow pop-ups to print the preview.", "error"); const doc = popup.document; doc.open(); doc.write(`<!doctype html><html><head><title>SJSTCM Result Preview</title><style>@page{size:A4 landscape;margin:10mm}body{font:10px Arial,sans-serif;color:#172c45}table{width:100%;border-collapse:collapse}th,td{border:1px solid #8291a0;padding:5px;text-align:center}button{display:block;margin:12px auto}@media print{button{display:none}}</style></head><body>${$("#printing-view").innerHTML}<button onclick="window.print()">Print / Save as PDF</button></body></html>`); doc.close(); popup.focus(); });
+  $("#printing-all")?.addEventListener("click", async () => {
+    const periodId = $("#printing-period-select").value, period = resultState.periods.find(row => row.id === periodId), button = $("#printing-all");
+    if (!period) return setMessage("#printing-status", "Choose an academic session and term.", "error");
+    const popup = window.open("", "_blank"); if (!popup) return setMessage("#printing-status", "Allow pop-ups to prepare the print preview.", "error");
+    button.disabled = true; setMessage("#printing-status", "Collecting published class results…", "loading");
+    try {
+      const exemptions = await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/exemptions`);
+      const excludedByClass = new Map(); for (const item of exemptions) { const ids = excludedByClass.get(item.requirement.classId) || new Set(); ids.add(item.requirement.subjectId); excludedByClass.set(item.requirement.classId, ids); }
+      const selectedClassIds = [...($("#printing-classes-select")?.selectedOptions || [])].map(option => option.value);
+      if (!selectedClassIds.length) throw new Error("Select at least one class for batch printing.");
+      const progress = $("#printing-progress"), progressBar = $("#printing-progress-bar"), progressText = $("#printing-progress-text"); progress.hidden = false; progressBar.max = selectedClassIds.length; progressBar.value = 0;
+      let completed = 0;
+      const runLimited = async (items, concurrency, worker) => { const output = new Array(items.length); let next = 0; await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => { while (next < items.length) { const index = next++; output[index] = await worker(items[index], index); } })); return output; };
+      const classes = (window.adminClasses || []).filter(klass => selectedClassIds.includes(klass.id)), responses = await runLimited(classes, 4, async klass => {
+        try { const data = await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(klass.id)}/broadsheet`); completed++; progressBar.value = completed; progressText.textContent = `Checking classes: ${completed} of ${classes.length} · ${klass.name}`; return { klass, data }; }
+        catch (error) { completed++; progressBar.value = completed; progressText.textContent = `Checking classes: ${completed} of ${classes.length} · ${klass.name}`; return { klass, error }; }
+      });
+      const eligible = [], skipped = [], counts = { eligible: 0, incomplete: 0, unpublished: 0, unavailable: 0 };
+      for (const response of responses) {
+        if (response.error) { counts.unavailable++; skipped.push({ record: response.klass.name, reason: response.error.message || "Result data could not be loaded." }); continue; }
+        if (!response.data.students.length) { counts.unavailable++; skipped.push({ record: response.klass.name, reason: "No enrolled students are available for this session." }); continue; }
+        if (!response.data.published) { counts.unpublished++; skipped.push({ record: response.klass.name, reason: "Class results have not been published." }); continue; }
+        const excluded = excludedByClass.get(response.klass.id) || new Set(), subjectIds = response.data.requirements.map(row => row.subjectId).filter(id => !excluded.has(id));
+        const printableStudents = [];
+        for (const student of response.data.students) {
+          const missing = subjectIds.filter(subjectId => { const row = student.results.find(result => result.subjectId === subjectId); return !row || (row.attendance !== "ABSENT" && !Number.isFinite(row.totalScore)); });
+          if (!missing.length) { counts.eligible++; printableStudents.push(student); }
+          else { counts.incomplete++; const names = missing.map(id => response.data.requirements.find(row => row.subjectId === id)?.subject?.name || id); skipped.push({ record: `${studentFullName(student)} (${student.studentId})`, reason: `Incomplete required subjects: ${names.join(", ")}.` }); }
+        }
+        if (printableStudents.length) eligible.push({ klass: response.klass, data: response.data, printableStudents });
+      }
+      $("#printing-counts").innerHTML = `<div class="result-grid"><p><strong>${counts.eligible}</strong><br>Eligible student results</p><p><strong>${counts.incomplete}</strong><br>Incomplete student results</p><p><strong>${counts.unpublished}</strong><br>Unpublished classes</p><p><strong>${counts.unavailable}</strong><br>Unavailable classes</p></div>`;
+      $("#printing-skipped").innerHTML = skipped.length ? `<h3>Skipped records and reasons</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Record</th><th>Reason</th></tr></thead><tbody>${skipped.map(row => `<tr><td>${escapeHTML(row.record)}</td><td>${escapeHTML(row.reason)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="success">No records were skipped.</p>';
+      if (!eligible.length) throw new Error("No published class results are available for this session and term.");
+      const candidates = eligible.flatMap(({ printableStudents }) => printableStudents.map(student => student));
+      progressBar.max = candidates.length; progressBar.value = 0; progressText.textContent = `Loading official student sheets: 0 of ${candidates.length}`;
+      completed = 0;
+      const cards = await runLimited(candidates, 3, async student => {
+        try { const query = new URLSearchParams({ studentId: student.studentId, sessionId: period.sessionId, term: period.term }); return { student, payload: await api(`/api/admin/results/card?${query}`) }; }
+        catch (error) { return { student, error }; }
+        finally { completed++; progressBar.value = completed; progressText.textContent = `Loading official student sheets: ${completed} of ${candidates.length}`; }
+      });
+      counts.eligible = 0;
+      for (const card of cards) { if (card.error) { counts.unavailable++; skipped.push({ record: `${studentFullName(card.student)} (${card.student.studentId})`, reason: card.error.message || "Official result sheet unavailable." }); } else counts.eligible++; }
+      $("#printing-counts").innerHTML = `<div class="result-grid"><p><strong>${counts.eligible}</strong><br>Eligible student results</p><p><strong>${counts.incomplete}</strong><br>Incomplete student results</p><p><strong>${counts.unpublished}</strong><br>Unpublished classes</p><p><strong>${counts.unavailable}</strong><br>Unavailable classes / students</p></div>`;
+      $("#printing-skipped").innerHTML = skipped.length ? `<h3>Skipped records and reasons</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Record</th><th>Reason</th></tr></thead><tbody>${skipped.map(row => `<tr><td>${escapeHTML(row.record)}</td><td>${escapeHTML(row.reason)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="success">No records were skipped.</p>';
+      const printableCards = cards.filter(card => card.payload);
+      if (!printableCards.length) throw new Error("No eligible official result sheets are available for this selection.");
+      const doc = popup.document, layout = printableCards[0].payload.template?.pageLayout === "A4_LANDSCAPE" ? "landscape" : "portrait"; doc.open(); doc.write(`<!doctype html><html><head><title>SJSTCM Official Student Results</title><style>@page{size:A4 ${layout};margin:12mm}body{font:12px Arial,sans-serif;color:#15243a}.student-result-sheet{break-after:page;page-break-after:always;break-inside:avoid;page-break-inside:avoid}.student-result-sheet:last-of-type{break-after:auto;page-break-after:auto}header{text-align:center;border-bottom:2px solid #142c4f;padding:8px}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #8290a1;padding:6px;text-align:left}th{background:#e9eef5}.preview-actions{text-align:center;margin:12px}@media print{.preview-actions{display:none}}</style></head><body></body></html>`); doc.close();
+      let rendered = 0;
+      for (const { payload } of printableCards) {
+        const sheet = doc.createElement("section"); sheet.className = "student-result-sheet";
+        const heading = doc.createElement("h1"); heading.textContent = payload.template?.heading || "Official Result Card";
+        const school = doc.createElement("header"), schoolName = doc.createElement("h2"), address = doc.createElement("p"); schoolName.textContent = payload.school.name; address.textContent = payload.school.address; school.append(schoolName, address);
+        const identity = doc.createElement("p"); identity.textContent = `${[payload.student.firstName, payload.student.middleName, payload.student.lastName].filter(Boolean).join(" ")} · ${payload.student.studentId} · ${payload.class.name} · ${payload.session.name} · ${payload.term}`;
+        const defaults = [["subject", "Subject"], ["ca1Score", "CA1"], ["ca2Score", "CA2"], ["ca3Score", "CA3"], ["ca4Score", "CA4"], ["caScore", "CA subtotal"], ["examScore", "Examination"], ["totalScore", "Total"], ["grade", "Grade"], ["position", "Position"]];
+        const labels = payload.template?.columns?.length ? payload.template.columns.filter(column => column.visible).sort((a, b) => a.order - b.order).map(column => [column.id, column.label]) : defaults;
+        const table = doc.createElement("table"), headerRow = doc.createElement("tr"); for (const [, label] of labels) { const th = doc.createElement("th"); th.textContent = label; headerRow.append(th); } table.append(headerRow);
+        for (const result of payload.results || []) { const row = doc.createElement("tr"); for (const [key] of labels) { const td = doc.createElement("td"); td.textContent = result[key] == null ? "—" : String(result[key]); row.append(td); } table.append(row); }
+        sheet.append(school, heading, identity, table); doc.body.append(sheet);
+        printableCards[rendered].payload = null;
+        rendered++;
+        if (rendered % 20 === 0) { progressText.textContent = `Building print preview: ${rendered} of ${printableCards.length} student sheets`; await new Promise(resolve => requestAnimationFrame(resolve)); }
+      }
+      const actions = doc.createElement("div"), printButton = doc.createElement("button"); actions.className = "preview-actions"; printButton.type = "button"; printButton.textContent = "Print / Save as PDF"; printButton.addEventListener("click", () => popup.print()); actions.append(printButton); doc.body.prepend(actions); const previewStyle = doc.createElement("style"); previewStyle.textContent = ".preview-actions{text-align:center;margin:12px}@media print{.preview-actions{display:none}}"; doc.head.append(previewStyle);
+      popup.focus(); setMessage("#printing-status", `Preview ready: ${rendered} eligible student result sheet(s). Review them, then choose Print / Save as PDF.`, "success");
+    } catch (error) { if (popup && !popup.closed) popup.close(); setMessage("#printing-status", error.message, "error"); }
+    finally { button.disabled = false; }
+  });
+  $("#printing-student-search")?.addEventListener("click", async () => {
+    const query = $("#printing-student-query")?.value.trim(), sessionId = $("#printing-session-select")?.value, term = $("#printing-term-select")?.value;
+    if (!query || query.length < 2 || !sessionId || !term) return setMessage("#printing-status", "Choose a session and one term, then enter at least two search characters.", "error");
+    try {
+      const students = await api(`/api/admin/results/printing-students?q=${encodeURIComponent(query)}&sessionId=${encodeURIComponent(sessionId)}`);
+      const host = $("#printing-student-results");
+      host.innerHTML = students.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Permanent ID</th><th>Action</th></tr></thead><tbody>${students.map(student => `<tr><td>${escapeHTML(studentFullName(student))}</td><td>${escapeHTML(student.studentId)}</td><td><button type="button" class="button secondary" data-print-student="${escapeHTML(student.studentId)}">Print / Save as PDF</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No enrolled students matched this search.</p>';
+      host.dataset.sessionId = sessionId; host.dataset.term = term;
+      setMessage("#printing-status", `${students.length} matching student(s). Only published results can be printed.`, "success");
+    } catch (error) { setMessage("#printing-status", error.message, "error"); }
+  });
+  $("#printing-student-results")?.addEventListener("click", event => {
+    const button = event.target.closest("[data-print-student]"); if (!button) return;
+    const form = $("#admin-result-card-form"); if (!form) return;
+    form.elements.studentId.value = button.dataset.printStudent;
+    form.elements.sessionId.value = event.currentTarget.dataset.sessionId;
+    form.elements.term.value = event.currentTarget.dataset.term;
+    form.requestSubmit();
+  });
   if ($("#result-card-settings-form")) $("#result-card-settings-form").hidden = currentUser?.role !== "ADMIN";
   if ($("#result-card-settings-admin-only")) $("#result-card-settings-admin-only").hidden = currentUser?.role === "ADMIN";
   if ($("#result-card-payment-form")) $("#result-card-payment-form").hidden = !canPayments;
@@ -5833,7 +5950,7 @@ function initializeResultUI() {
       const table = doc.createElement("table"), head = doc.createElement("tr"), body = doc.createElement("tbody");
       labels.forEach(([,label])=>{const cell=doc.createElement("th");cell.textContent=label;head.append(cell);}); table.append(head,body);
       for (const result of payload.results || []) { const row=doc.createElement("tr"); labels.forEach(([key])=>{const cell=doc.createElement("td");cell.textContent=result[key]==null?"—":String(result[key]);row.append(cell);});body.append(row); }
-      doc.body.append(table); popup.focus(); popup.print(); status.textContent = "Published result loaded; use the print dialog to print or save it.";
+      doc.body.append(table); const actions = doc.createElement("div"), printButton = doc.createElement("button"); actions.style.cssText = "text-align:center;margin:16px"; printButton.type = "button"; printButton.textContent = "Print / Save as PDF"; printButton.addEventListener("click", () => popup.print()); actions.append(printButton); doc.body.prepend(actions); const previewStyle = doc.createElement("style"); previewStyle.textContent = "@media print{button{display:none}}"; doc.head.append(previewStyle); popup.focus(); status.textContent = "Result preview is ready. Review it, then choose Print / Save as PDF in the preview window.";
     } catch (error) { popup.close(); status.textContent = error.message || "Unable to load the official result."; }
   });
   $("#annual-report-publish-form")?.addEventListener("submit", async event => {
