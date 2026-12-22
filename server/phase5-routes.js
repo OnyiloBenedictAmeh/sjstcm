@@ -214,7 +214,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
   });
 
   app.get("/api/admin/promotions/policy", ...promotionAdmin, async (_req, res) => {
-    try { return res.json(await prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: { include: { subject: true } } } })); }
+    try { return res.json(await prisma.promotionPolicy.upsert({ where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } })); }
     catch { return fail(res, "Unable to load promotion policy.", 500); }
   });
   app.put("/api/admin/promotions/policy", ...promotionAdmin, async (req, res) => {

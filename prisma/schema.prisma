@@ -164,6 +164,7 @@ model User {
   resultCardSettingsAudits ResultCardSettingsAudit[] @relation("ResultCardSettingsAuditActor")
   promotionPolicyAudits PromotionPolicyAudit[] @relation("PromotionPolicyAuditActor")
   promotionDecisions PromotionDecision[] @relation("PromotionDecisionActor")
+  studentContinuations StudentContinuation[] @relation("StudentContinuationAuthor")
   centralSettingsVersions SchoolSettingsVersion[] @relation("SchoolSettingsVersionAuthor")
   centralSettingsAudits SchoolSettingsAudit[] @relation("SchoolSettingsAuditActor")
   permissionAuditTarget PermissionAudit[] @relation("PermissionAuditTarget")
@@ -240,6 +241,7 @@ model Student {
   resultCardPayments ResultCardPayment[]
   annualReportVerifications AnnualReportVerification[]
   promotionDecisions PromotionDecision[]
+  continuations StudentContinuation[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 }
@@ -306,6 +308,8 @@ model Enrollment {
   promotionDecisionsTo PromotionDecision[] @relation("PromotionTargetEnrollment")
   departmentAssignments StudentDepartmentAssignment[]
   subjectRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationEnrollment")
+  continuationFrom StudentContinuation[] @relation("StudentContinuationSource")
+  continuationTo StudentContinuation? @relation("StudentContinuationDestination")
 }
 
 model StudentDepartmentAssignment {
@@ -341,6 +345,25 @@ model StudentDepartmentAssignmentAudit {
   actor              User @relation("StudentDepartmentAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
 
   @@index([assignmentId, createdAt])
+}
+
+model StudentContinuation {
+  id                  String   @id @default(cuid())
+  studentId           String
+  sourceEnrollmentId  String?
+  targetEnrollmentId  String   @unique
+  departmentId        String
+  transitionDate      DateTime
+  reason              String
+  authorizedByUserId  String
+  createdAt           DateTime @default(now())
+  student             Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  sourceEnrollment    Enrollment? @relation("StudentContinuationSource", fields: [sourceEnrollmentId], references: [id], onDelete: Restrict)
+  targetEnrollment    Enrollment @relation("StudentContinuationDestination", fields: [targetEnrollmentId], references: [id], onDelete: Restrict)
+  department          Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  authorizedBy        User @relation("StudentContinuationAuthor", fields: [authorizedByUserId], references: [id], onDelete: Restrict)
+  @@index([studentId, transitionDate])
+  @@index([departmentId, createdAt])
 }
 
 model StudentSubjectRegistration {
@@ -1128,6 +1151,7 @@ model Department {
   staffAppointments StaffAppointment[]
   subjectRequirements ClassSubjectRequirement[]
   studentDepartmentAssignments StudentDepartmentAssignment[]
+  studentContinuations StudentContinuation[]
   previousDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("PreviousAssignedDepartment")
   newDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("NewAssignedDepartment")
   galleryPhotos DepartmentGalleryPhoto[]

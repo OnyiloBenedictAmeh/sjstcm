@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
 import { defaultSchoolSettings } from "../server/central-settings.js";
 
-const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST" };
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
 let server, origin;
 const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
 const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
@@ -34,7 +34,7 @@ const prisma = {
   },
   resultCardPaymentAudit: { create: async ({ data }) => { state.audits.push(data); return data; } },
   resultCardSettingsAudit: { create: async ({ data }) => { state.settingsAudits.push(data); return data; } },
-  promotionPolicy: { upsert: async () => ({ id: "default", minimumAverage: 40, subjectRequirements: [] }), update: async ({data}) => ({id:"default",...data}), findUnique: async () => ({id:"default",minimumAverage:state.central.promotion.minimumAverage,subjectRequirements:state.central.promotion.subjectRequirements}) },
+  promotionPolicy: { upsert: async args => { state.promotionPolicyQuery = args; return { id: "default", minimumAverage: 45, subjectRequirements: [] }; }, update: async ({data}) => ({id:"default",...data}), findUnique: async () => ({id:"default",minimumAverage:state.central.promotion.minimumAverage,subjectRequirements:state.central.promotion.subjectRequirements}) },
   promotionSubjectRequirement: { deleteMany: async () => ({count:0}), create: async ({data}) => data },
   promotionPolicyAudit: { create: async ({data}) => data },
   classSubjectRequirement: { findMany: async () => [{ subjectId: "math", subject: { id: "math", name: "Math" } }] },
@@ -113,6 +113,14 @@ test("promotion settings save centrally, synchronize legacy policy tables, and r
   assert.equal(state.central.promotion.minimumAverage, 65);
   assert.deepEqual(state.central.promotion.subjectRequirements, [{subjectId:"math",minimumScore:55}]);
   assert.equal(state.revision, 2);
+});
+
+test("promotion policy loads for authorized admins with the expected structure", async () => {
+  const response = await request("/api/admin/promotions/policy", { role: "ADMIN", permissions: "" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { id: "default", minimumAverage: 45, subjectRequirements: [] });
+  assert.deepEqual(state.promotionPolicyQuery, { where: { id: "default" }, create: { id: "default" }, update: {}, include: { subjectRequirements: true } });
+  assert.equal((await request("/api/admin/promotions/policy", { role: "STAFF", permissions: "PROMOTIONS_MANAGE" })).status, 403);
 });
 
 test("reversal requires a reason and writes an immutable audit event", async () => {

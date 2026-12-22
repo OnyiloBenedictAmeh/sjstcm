@@ -5527,7 +5527,7 @@ function initializeStaffManagement() {
       publicBiography: form.elements.publicBiography.checked,
       appointments: collectStaffAppointments()
     };
-    const id = form.elements.id.value;
+    let id = form.elements.id.value;
     const submitButton = form.querySelector('button[type="submit"]');
     let headers;
     if (!id) {
@@ -5619,7 +5619,7 @@ const resultStatusClass = value => String(value || "not-started").toLowerCase().
 const resultOption = (item, label) => `<option value="${escapeHTML(item.id)}">${escapeHTML(label)}</option>`;
 
 function setSelectOptions(selector, items, label, placeholder = "Select…") {
-  const select = $(selector); if (!select) return;
+  const select = typeof selector === "string" ? $(selector) : selector; if (!select) return;
   const previous = select.value;
   select.innerHTML = `<option value="">${placeholder}</option>${items.map(item => resultOption(item, label(item))).join("")}`;
   if (items.some(item => item.id === previous)) select.value = previous;
