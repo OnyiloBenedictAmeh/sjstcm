@@ -146,14 +146,14 @@ test("official result card is identity-scoped and payment scope is enforced serv
 });
 
 test("official card uses its result-period template snapshot without bypassing payment authorization",async()=>{
-  const config=defaultSchoolSettings();config.finance={...config.finance,price:25,scope:"PER_SESSION",paymentRequired:true,schoolAddress:"Snapshot address"};config.reportSheet.heading="HISTORICAL TEMPLATE";config.reportSheet.pageLayout="A4_LANDSCAPE";
+  const config=defaultSchoolSettings();config.finance={...config.finance,price:25,scope:"PER_SESSION",paymentRequired:true,schoolAddress:"Snapshot address"};config.reportSheet.heading="HISTORICAL TEMPLATE";config.reportSheet.pageLayout="A4_LANDSCAPE";config.assessmentDomains=[{type:"AFFECTIVE",name:"Conduct",criteria:["Respect"],scale:[{score:1,label:"Poor"}]}];
   state.periodVersionId="policy-v1";state.snapshotConfig=config;
   let response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
   assert.equal(response.status,402,"unpaid students cannot access official print payload");
   state.payments.push({id:"payment-session",studentId:state.studentId,sessionId:state.sessionId,term:"SECOND",status:"CONFIRMED"});
   response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
   assert.equal(response.status,200);const payload=await response.json();
-  assert.equal(payload.template.heading,"HISTORICAL TEMPLATE");assert.equal(payload.template.pageLayout,"A4_LANDSCAPE");assert.equal(payload.assessment.caMaxima[0],10);
+  assert.equal(payload.template.heading,"HISTORICAL TEMPLATE");assert.equal(payload.template.pageLayout,"A4_LANDSCAPE");assert.equal(payload.assessment.caMaxima[0],10);assert.deepEqual(payload.assessmentDomains,config.assessmentDomains);
 });
 
 test("Admin cash recording retains actor and audit, and reprinting does not create another payment", async () => {

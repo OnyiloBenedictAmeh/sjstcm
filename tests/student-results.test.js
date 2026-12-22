@@ -79,6 +79,10 @@ test("official report renderer preserves all supplied subjects and printable pag
   assert.match(renderer, /break-inside:avoid/);
   assert.match(renderer, /table-header-group/);
   assert.match(renderer, /opacity:\.065/);
+  assert.match(renderer, /Punctuality.*Neatness.*Honesty.*Cooperation.*Responsibility.*Self-control.*Leadership.*Respect.*Attentiveness.*Perseverance/);
+  assert.match(renderer, /Handwriting.*Drawing.*Practical Skills.*Sports.*Craftsmanship.*Coordination/);
+  assert.match(renderer, /Rating: 1 Poor.*2 Fair.*3 Good.*4 Very Good.*5 Excellent/);
+  assert.match(renderer, /report-domain-rating/);
   assert.match(renderer, /Grading Key/);
   assert.match(renderer, /Principal's Remark/);
   assert.doesNotMatch(renderer, /Admission Number/);
