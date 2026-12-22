@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import ExcelJS from "exceljs";
+import { assignNextStudentId, lockStudentIdSequence } from "./student-id.js";
 
 const clean = value => typeof value === "string" ? value.trim() : "";
 const normalized = value => clean(value).toLocaleLowerCase("en").replace(/\s+/g, " ");
@@ -61,6 +63,31 @@ export function parseStudentCsv(text) {
     return { row: index + 2, studentId: get("studentId"), firstName, middleName, lastName, dateOfBirth: get("dateOfBirth"), email: get("email"), gender: get("gender"), phone: get("phone") };
   });
   return { rows: values };
+}
+
+export async function parseStudentWorkbook(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return { error: "Choose a non-empty Excel workbook." };
+  if (buffer.length > 1_000_000) return { error: "Excel workbooks must be 1 MB or smaller." };
+  try {
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    const sheet = workbook.worksheets[0];
+    if (!sheet) return { error: "The Excel workbook has no worksheet." };
+    const csvEscape = value => {
+      let text = value == null ? "" : value instanceof Date ? value.toISOString().slice(0, 10) : typeof value === "object" ? value.text ?? value.result ?? value.richText?.map(part => part.text).join("") ?? "" : String(value);
+      text = String(text);
+      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+    };
+    const lines = [];
+    sheet.eachRow({ includeEmpty: false }, row => lines.push(row.values.slice(1).map(csvEscape).join(",")));
+    return parseStudentCsv(lines.join("\n"));
+  } catch { return { error: "The Excel workbook could not be read. Upload a valid .xlsx file." }; }
+}
+
+async function parseImportBody(body = {}) {
+  if (typeof body.workbookBase64 !== "string") return parseStudentCsv(body.csvText);
+  if (body.workbookBase64.length > 1_400_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.workbookBase64)) return { error: "Excel workbooks must be 1 MB or smaller and contain valid workbook data." };
+  return parseStudentWorkbook(Buffer.from(body.workbookBase64, "base64"));
 }
 
 function validateStudent(row) {
@@ -131,10 +158,31 @@ async function classifyRows(prisma, classId, sessionId, rows) {
     if (sameName) { outputs.push({ ...row, status: "POSSIBLE_DUPLICATE", reason: `A student with this name is already in the class (${sameName.student.studentId}). Add a permanent ID or date of birth to confirm identity.` }); continue; }
     const pending = await prisma.pendingStudentRegistration.findUnique({ where: { identityKey: key } });
     if (pending?.status === "PENDING") { outputs.push({ ...row, status: "POSSIBLE_DUPLICATE", reason: "A pending registration with this identity is already awaiting central review." }); continue; }
-    outputs.push({ ...row, status: "PENDING_REGISTRATION", reason: "No permanent student ID was supplied. This row will be sent for central registration and ID approval." });
-    assignments.set(row.row, { kind: "pending", identityKey: key });
+    outputs.push({ ...row, status: "NEW_STUDENT", reason: "No existing identity matched. A permanent ID will be assigned automatically when imported." });
+    assignments.set(row.row, { kind: "new", identityKey: key });
   }
   return { rows: outputs, actions: assignments };
+}
+
+async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
+  return prisma.$transaction(async tx => {
+    await lockStudentIdSequence(tx);
+    const candidates = [];
+    if (row.email) candidates.push(...await tx.student.findMany({ where: { email: { equals: row.email, mode: "insensitive" } } }));
+    if (row.dateOfBirth) candidates.push(...await tx.student.findMany({ where: { firstName: { equals: row.firstName, mode: "insensitive" }, lastName: { equals: row.lastName, mode: "insensitive" }, dateOfBirth: dateValue(row.dateOfBirth) } }));
+    const uniqueCandidates = [...new Map(candidates.map(student => [student.id, student])).values()];
+    if (uniqueCandidates.length > 1) throw Object.assign(new Error("Multiple existing students match this identity."), { code: "IDENTITY_CONFLICT" });
+    let student = uniqueCandidates[0] || null;
+    if (student && (student.status === "INACTIVE" || normalized(rowName(student)) !== normalized(rowName(row)))) throw Object.assign(new Error("An existing student identity conflicts with this registration."), { code: "IDENTITY_CONFLICT" });
+    if (!student) {
+      const studentId = await assignNextStudentId(tx);
+      student = await tx.student.create({ data: { studentId, firstName: row.firstName, middleName: row.middleName || null, lastName: row.lastName, dateOfBirth: dateValue(row.dateOfBirth), email: row.email || null, gender: row.gender || null, phone: row.phone || null, status: "ACTIVE" } });
+    }
+    const existing = await tx.enrollment.findFirst({ where: { studentId: student.id, sessionId } });
+    if (existing) throw Object.assign(new Error(existing.classId === classId ? "This student is already enrolled in this class and session." : "This student is already enrolled in another class for this session."), { code: "ENROLLMENT_CONFLICT" });
+    const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status: "ENROLLED" } });
+    return { student, enrollment, created: !uniqueCandidates.length };
+  });
 }
 
 export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermission) {
@@ -187,17 +235,17 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         const enrollment = await prisma.enrollment.create({ data: { studentId: result.actions.get(1).studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
         return res.status(201).json({ type: "ENROLLED", enrollment, student: classified.matchedStudent });
       }
-      if (classified.status !== "PENDING_REGISTRATION") return bad(res, classified.reason, 409);
-      const pending = await prisma.pendingStudentRegistration.create({ data: { identityKey: identityKey(row, req.params.classId, req.params.sessionId), firstName: row.firstName, middleName: row.middleName || null, lastName: row.lastName, dateOfBirth: dateValue(row.dateOfBirth), email: row.email || null, gender: row.gender || null, phone: row.phone || null, classId: req.params.classId, sessionId: req.params.sessionId, requestedByUserId: req.user.sub } });
-      return res.status(202).json({ type: "PENDING_REGISTRATION", registration: pending, message: "Sent for central student ID approval; no student ID was generated." });
-    } catch (error) { return error?.code === "P2002" ? bad(res, "A matching enrollment or pending registration already exists.", 409) : bad(res, "Unable to add this student.", 500); }
+      if (classified.status !== "NEW_STUDENT") return bad(res, classified.reason, 409);
+      const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row);
+      return res.status(201).json({ type: saved.created ? "CREATED" : "ENROLLED", student: { id: saved.student.id, studentId: saved.student.studentId, firstName: saved.student.firstName, middleName: saved.student.middleName, lastName: saved.student.lastName }, enrollment: saved.enrollment });
+    } catch (error) { return ["P2002", "ENROLLMENT_CONFLICT", "IDENTITY_CONFLICT"].includes(error?.code) ? bad(res, error.message || "A matching enrollment already exists.", 409) : bad(res, "Unable to add this student.", 500); }
   });
 
   for (const action of ["preview", "import"]) app.post(`/api/form-master/classes/:classId/sessions/:sessionId/${action}`, ...staffGuard, async (req, res) => {
     const profile = await currentProfile(prisma, req.user.sub);
     if (!profile) return bad(res, "A current staff profile is required.", 403);
     if (!await assigned(prisma, profile, req.params.classId, req.params.sessionId)) return bad(res, "This class roster is not assigned to you.", 403);
-    const parsed = parseStudentCsv(req.body?.csvText);
+    const parsed = await parseImportBody(req.body);
     if (parsed.error) return bad(res, parsed.error);
     try {
       const result = await classifyRows(prisma, req.params.classId, req.params.sessionId, parsed.rows);
@@ -210,11 +258,14 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
           if (operation.kind === "enrollment") {
             const enrollment = await prisma.enrollment.create({ data: { studentId: operation.studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
             rows.push({ ...row, status: "ENROLLED", enrollmentId: enrollment.id, reason: "Existing student enrolled in this class." });
+          } else if (operation.kind === "new") {
+            const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row);
+            rows.push({ ...row, status: "ENROLLED", studentId: saved.student.studentId, enrollmentId: saved.enrollment.id, reason: saved.created ? "New student registered and permanent ID assigned." : "Existing student matched and enrolled without changing their ID." });
           } else {
             const registration = await prisma.pendingStudentRegistration.create({ data: { identityKey: operation.identityKey, firstName: row.firstName, middleName: row.middleName || null, lastName: row.lastName, dateOfBirth: dateValue(row.dateOfBirth), email: row.email || null, gender: row.gender || null, phone: row.phone || null, classId: req.params.classId, sessionId: req.params.sessionId, requestedByUserId: req.user.sub } });
             rows.push({ ...row, status: "PENDING_REGISTRATION", registrationId: registration.id, reason: "Queued for central student ID approval." });
           }
-        } catch (error) { rows.push({ ...row, status: "REJECTED", reason: error?.code === "P2002" ? "A duplicate enrollment or pending registration was detected during import." : "Could not save this row." }); }
+        } catch (error) { rows.push({ ...row, status: "REJECTED", reason: error?.message || (error?.code === "P2002" ? "A duplicate enrollment or pending registration was detected during import." : "Could not save this row.") }); }
       }
       return res.json({ rows, summary: summarize(rows) });
     } catch { return bad(res, "Unable to process this import.", 500); }
@@ -253,22 +304,20 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
   });
 
   app.post("/api/admin/student-registration-requests/:id/approve", ...adminGuard, async (req, res) => {
-    const studentId = clean(req.body?.studentId);
-    if (!studentId || studentId.length > 160) return bad(res, "A centrally approved permanent student ID is required.");
     try {
       const saved = await prisma.$transaction(async tx => {
         const request = await tx.pendingStudentRegistration.findUnique({ where: { id: req.params.id } });
         if (!request || request.status !== "PENDING") return null;
-        let student = await tx.student.findUnique({ where: { studentId } });
-        if (student) {
-          if (student.status === "INACTIVE") throw Object.assign(new Error("This existing student record is inactive."), { code: "IDENTITY_CONFLICT" });
-          const sameName = normalized(rowName(student)) === normalized(rowName(request));
-          const sameDob = !student.dateOfBirth || !request.dateOfBirth || new Date(student.dateOfBirth).toISOString().slice(0, 10) === new Date(request.dateOfBirth).toISOString().slice(0, 10);
-          if (!sameName || !sameDob) throw Object.assign(new Error("Student ID conflicts with another identity."), { code: "IDENTITY_CONFLICT" });
-        } else {
-          const existing = request.email ? await tx.student.findMany({ where: { email: { equals: request.email, mode: "insensitive" } } }) : request.dateOfBirth ? await tx.student.findMany({ where: { firstName: { equals: request.firstName, mode: "insensitive" }, lastName: { equals: request.lastName, mode: "insensitive" }, dateOfBirth: request.dateOfBirth } }) : [];
-          if (existing.length > 1) throw Object.assign(new Error("Multiple existing identities match this request."), { code: "IDENTITY_CONFLICT" });
-          if (existing.length === 1) throw Object.assign(new Error("A matching student already exists. Assign that existing student through the roster workflow."), { code: "IDENTITY_CONFLICT" });
+        await lockStudentIdSequence(tx);
+        const candidates = [];
+        if (request.email) candidates.push(...await tx.student.findMany({ where: { email: { equals: request.email, mode: "insensitive" } } }));
+        if (request.dateOfBirth) candidates.push(...await tx.student.findMany({ where: { firstName: { equals: request.firstName, mode: "insensitive" }, lastName: { equals: request.lastName, mode: "insensitive" }, dateOfBirth: request.dateOfBirth } }));
+        const uniqueCandidates = [...new Map(candidates.map(student => [student.id, student])).values()];
+        if (uniqueCandidates.length > 1) throw Object.assign(new Error("Multiple existing identities match this request. Resolve the identity before approval."), { code: "IDENTITY_CONFLICT" });
+        let student = uniqueCandidates[0] || null;
+        if (student && (student.status === "INACTIVE" || normalized(rowName(student)) !== normalized(rowName(request)))) throw Object.assign(new Error("A matching identity conflicts with this registration. Resolve it before approval."), { code: "IDENTITY_CONFLICT" });
+        if (!student) {
+          const studentId = await assignNextStudentId(tx);
           student = await tx.student.create({ data: { studentId, firstName: request.firstName, middleName: request.middleName, lastName: request.lastName, dateOfBirth: request.dateOfBirth, gender: request.gender, email: request.email, phone: request.phone, status: "ACTIVE" } });
         }
         const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: request.classId, sessionId: request.sessionId, status: "ENROLLED" } });
@@ -287,6 +336,7 @@ function summarize(rows) {
     enrolled: rows.filter(row => row.status === "ENROLLED").length,
     alreadyEnrolled: rows.filter(row => row.status === "ALREADY_ENROLLED").length,
     pendingRegistrations: rows.filter(row => row.status === "PENDING_REGISTRATION").length,
+    newStudents: rows.filter(row => row.status === "NEW_STUDENT").length,
     warnings: rows.filter(row => row.status === "POSSIBLE_DUPLICATE" || row.status === "DUPLICATE_FILE_ROW").length,
     rejected: rows.filter(row => ["INVALID", "REJECTED", "DUPLICATE_FILE_ROW", "POSSIBLE_DUPLICATE"].includes(row.status)).length
   };

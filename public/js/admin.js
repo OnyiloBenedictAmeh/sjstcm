@@ -1281,6 +1281,9 @@ $("#add-student-form")
 
       const form =
         event.currentTarget;
+      const addAnother = event.submitter?.value === "addAnother";
+      const retainedClassId = form.elements.classId?.value || "";
+      const retainedSessionId = form.elements.sessionId?.value || "";
 
 
       const formData =
@@ -1357,11 +1360,7 @@ $("#add-student-form")
         if (result.initialCredentials) showAccountCredentials("New student portal credentials", [{ name: `${result.firstName || ""} ${result.lastName || ""}`.trim() || "Student", ...result.initialCredentials }]);
 
 
-        setMessage(
-          "#add-student-status",
-          "Student created successfully.",
-          "success"
-        );
+        setMessage("#add-student-status", `Student created successfully. Permanent Student ID: ${result.studentId}.`, "success");
 
 
         showToast(
@@ -1370,6 +1369,11 @@ $("#add-student-form")
 
 
         form.reset();
+        if (addAnother) {
+          if (form.elements.classId) form.elements.classId.value = retainedClassId;
+          if (form.elements.sessionId) form.elements.sessionId.value = retainedSessionId;
+          form.elements.provisionPortalAccount.checked = true;
+        }
 
 
         const preview =
@@ -1391,7 +1395,7 @@ $("#add-student-form")
         }
 
 
-        closeStudentForm();
+        if (!addAnother) closeStudentForm();
 
 
         await Promise.all([
@@ -5859,18 +5863,10 @@ function initializeResultUI() {
       $("#printing-skipped").innerHTML = skipped.length ? `<h3>Skipped records and reasons</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>Record</th><th>Reason</th></tr></thead><tbody>${skipped.map(row => `<tr><td>${escapeHTML(row.record)}</td><td>${escapeHTML(row.reason)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="success">No records were skipped.</p>';
       const printableCards = cards.filter(card => card.payload);
       if (!printableCards.length) throw new Error("No eligible official result sheets are available for this selection.");
-      const doc = popup.document, layout = printableCards[0].payload.template?.pageLayout === "A4_LANDSCAPE" ? "landscape" : "portrait"; doc.open(); doc.write(`<!doctype html><html><head><title>SJSTCM Official Student Results</title><style>@page{size:A4 ${layout};margin:12mm}body{font:12px Arial,sans-serif;color:#15243a}.student-result-sheet{break-after:page;page-break-after:always;break-inside:avoid;page-break-inside:avoid}.student-result-sheet:last-of-type{break-after:auto;page-break-after:auto}header{text-align:center;border-bottom:2px solid #142c4f;padding:8px}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #8290a1;padding:6px;text-align:left}th{background:#e9eef5}.preview-actions{text-align:center;margin:12px}@media print{.preview-actions{display:none}}</style></head><body></body></html>`); doc.close();
+      const doc = popup.document; doc.open(); doc.write("<!doctype html>"); doc.close(); doc.title = "SJSTCM Official Student Results";
       let rendered = 0;
       for (const { payload } of printableCards) {
-        const sheet = doc.createElement("section"); sheet.className = "student-result-sheet";
-        const heading = doc.createElement("h1"); heading.textContent = payload.template?.heading || "Official Result Card";
-        const school = doc.createElement("header"), schoolName = doc.createElement("h2"), address = doc.createElement("p"); schoolName.textContent = payload.school.name; address.textContent = payload.school.address; school.append(schoolName, address);
-        const identity = doc.createElement("p"); identity.textContent = `${[payload.student.firstName, payload.student.middleName, payload.student.lastName].filter(Boolean).join(" ")} · ${payload.student.studentId} · ${payload.class.name} · ${payload.session.name} · ${payload.term}`;
-        const defaults = [["subject", "Subject"], ["ca1Score", "CA1"], ["ca2Score", "CA2"], ["ca3Score", "CA3"], ["ca4Score", "CA4"], ["caScore", "CA subtotal"], ["examScore", "Examination"], ["totalScore", "Total"], ["grade", "Grade"], ["position", "Position"]];
-        const labels = payload.template?.columns?.length ? payload.template.columns.filter(column => column.visible).sort((a, b) => a.order - b.order).map(column => [column.id, column.label]) : defaults;
-        const table = doc.createElement("table"), headerRow = doc.createElement("tr"); for (const [, label] of labels) { const th = doc.createElement("th"); th.textContent = label; headerRow.append(th); } table.append(headerRow);
-        for (const result of payload.results || []) { const row = doc.createElement("tr"); for (const [key] of labels) { const td = doc.createElement("td"); td.textContent = result[key] == null ? "—" : String(result[key]); row.append(td); } table.append(row); }
-        sheet.append(school, heading, identity, table); doc.body.append(sheet);
+        window.renderOfficialReport(payload, doc, { actions: false });
         printableCards[rendered].payload = null;
         rendered++;
         if (rendered % 20 === 0) { progressText.textContent = `Building print preview: ${rendered} of ${printableCards.length} student sheets`; await new Promise(resolve => requestAnimationFrame(resolve)); }
@@ -5940,17 +5936,7 @@ function initializeResultUI() {
     try {
       const query = new URLSearchParams(Object.fromEntries(new FormData(form)));
       const payload = await api(`/api/admin/results/card?${query}`);
-      const doc = popup.document; doc.open(); doc.write("<!doctype html>"); doc.close(); doc.title = "Official student result card";
-      const landscape = payload.template?.pageLayout === "A4_LANDSCAPE"; const style = doc.createElement("style"); style.textContent = `@page{size:A4 ${landscape ? "landscape" : "portrait"};margin:12mm}body{font:12px Arial,sans-serif;color:#15243a}header{text-align:center;border-bottom:2px solid #142c4f;padding:8px}h1{font-size:20px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #8290a1;padding:6px;text-align:left}th{background:#e9eef5}`; doc.head.append(style);
-      const heading = doc.createElement("h1"); heading.textContent = payload.template?.heading || "Official Result Card";
-      const school = doc.createElement("header"); const schoolName = doc.createElement("h2"); schoolName.textContent = payload.school.name; school.append(schoolName); const address = doc.createElement("p"); address.textContent = payload.school.address; school.append(address); doc.body.append(school, heading);
-      const identity = doc.createElement("p"); identity.textContent = `${[payload.student.firstName,payload.student.middleName,payload.student.lastName].filter(Boolean).join(" ")} · ${payload.student.studentId} · ${payload.class.name} · ${payload.session.name} · ${payload.term}`; doc.body.append(identity);
-      const defaults = [["subject","Subject"],["ca1Score","CA1"],["ca2Score","CA2"],["ca3Score","CA3"],["ca4Score","CA4"],["caScore","CA subtotal"],["examScore","Examination"],["totalScore","Total"],["grade","Grade"],["position","Position"]];
-      const labels = (payload.template?.columns?.length ? payload.template.columns.filter(column => column.visible).sort((a,b)=>a.order-b.order).map(column => [column.id,column.label]) : defaults);
-      const table = doc.createElement("table"), head = doc.createElement("tr"), body = doc.createElement("tbody");
-      labels.forEach(([,label])=>{const cell=doc.createElement("th");cell.textContent=label;head.append(cell);}); table.append(head,body);
-      for (const result of payload.results || []) { const row=doc.createElement("tr"); labels.forEach(([key])=>{const cell=doc.createElement("td");cell.textContent=result[key]==null?"—":String(result[key]);row.append(cell);});body.append(row); }
-      doc.body.append(table); const actions = doc.createElement("div"), printButton = doc.createElement("button"); actions.style.cssText = "text-align:center;margin:16px"; printButton.type = "button"; printButton.textContent = "Print / Save as PDF"; printButton.addEventListener("click", () => popup.print()); actions.append(printButton); doc.body.prepend(actions); const previewStyle = doc.createElement("style"); previewStyle.textContent = "@media print{button{display:none}}"; doc.head.append(previewStyle); popup.focus(); status.textContent = "Result preview is ready. Review it, then choose Print / Save as PDF in the preview window.";
+      const doc = popup.document; doc.open(); doc.write("<!doctype html>"); doc.close(); window.renderOfficialReport(payload, doc); popup.focus(); status.textContent = "Result preview is ready. Review it, then choose Print / Save as PDF in the preview window.";
     } catch (error) { popup.close(); status.textContent = error.message || "Unable to load the official result."; }
   });
   $("#annual-report-publish-form")?.addEventListener("submit", async event => {
@@ -6148,40 +6134,45 @@ async function initializeFormMasterUI() {
     try {
       const response = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/roster`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) });
       event.currentTarget.reset();
-      setMessage("#form-master-status", response.type === "ENROLLED" ? `Added ${response.student.name} to this class roster.` : "Registration request sent for central student ID approval.", "success");
-      if (response.type === "ENROLLED") await loadFormMasterRoster();
+      const shownName = response.student.name || studentFullName(response.student);
+      setMessage("#form-master-status", response.type === "CREATED" ? `Registered ${shownName}. Permanent Student ID: ${response.student.studentId}.` : `Added ${shownName} (${response.student.studentId}) to this class roster.`, "success");
+      if (["ENROLLED", "CREATED"].includes(response.type)) await loadFormMasterRoster();
     } catch (error) { setMessage("#form-master-status", error.message, "error"); }
   });
 
   const csvForm = $("#form-master-csv-form");
-  const readCsv = async () => {
+  const readStudentUpload = async () => {
     const file = csvForm?.elements.csvFile.files?.[0];
-    if (!file) throw new Error("Choose a CSV file first.");
-    if (file.size > 500_000) throw new Error("CSV files must be 500 KB or smaller.");
-    return { file, text: await file.text(), token: `${file.name}:${file.size}:${file.lastModified}` };
+    if (!file) throw new Error("Choose an Excel workbook or CSV file first.");
+    const isWorkbook = file.name.toLowerCase().endsWith(".xlsx");
+    if (file.size > (isWorkbook ? 1_000_000 : 500_000)) throw new Error(isWorkbook ? "Excel workbooks must be 1 MB or smaller." : "CSV files must be 500 KB or smaller.");
+    if (!isWorkbook) return { file, body: { csvText: await file.text() }, token: `${file.name}:${file.size}:${file.lastModified}` };
+    const bytes = new Uint8Array(await file.arrayBuffer()); let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 32768) binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+    return { file, body: { workbookBase64: btoa(binary) }, token: `${file.name}:${file.size}:${file.lastModified}` };
   };
   $("#form-master-preview-import")?.addEventListener("click", async () => {
     const assignment = selectedFormMasterAssignment();
     try {
       if (!assignment) throw new Error("Choose an assigned class first.");
-      const upload = await readCsv();
-      const preview = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/preview`, { method: "POST", body: JSON.stringify({ csvText: upload.text }) });
+      const upload = await readStudentUpload();
+      const preview = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/preview`, { method: "POST", body: JSON.stringify(upload.body) });
       formMasterPreviewToken = upload.token;
       const summary = preview.summary;
-      setHTML("#form-master-import-preview", `<p role="status">Preview: ${summary.total} rows · ${summary.matched + summary.pendingRegistrations} ready to process · ${summary.warnings} duplicate warnings · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Permanent ID</th><th>Preview status</th><th>Details</th></tr></thead><tbody>${preview.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.matchedStudent ? `${row.matchedStudent.name} (${row.matchedStudent.studentId}) · ${row.reason}` : row.reason)}</td></tr>`).join("")}</tbody></table></div>`);
-      $("#form-master-commit-import").disabled = !preview.rows.some(row => row.status === "MATCHED" || row.status === "PENDING_REGISTRATION");
-      setMessage("#form-master-import-status", "Review every row. Duplicate warnings and invalid rows will not be imported.", "success");
+      setHTML("#form-master-import-preview", `<p role="status">Preview: ${summary.total} rows · ${summary.matched + summary.newStudents} ready to process · ${summary.warnings} duplicate warnings · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Existing ID</th><th>Preview status</th><th>Details</th></tr></thead><tbody>${preview.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.matchedStudent ? `${row.matchedStudent.name} (${row.matchedStudent.studentId}) · ${row.reason}` : row.reason)}</td></tr>`).join("")}</tbody></table></div>`);
+      $("#form-master-commit-import").disabled = !preview.rows.some(row => row.status === "MATCHED" || row.status === "NEW_STUDENT");
+      setMessage("#form-master-import-status", "Review every row. Existing students are matched first; invalid and duplicate rows will not be imported.", "success");
     } catch (error) { formMasterPreviewToken = ""; $("#form-master-commit-import").disabled = true; setMessage("#form-master-import-status", error.message, "error"); }
   });
   $("#form-master-commit-import")?.addEventListener("click", async () => {
     const assignment = selectedFormMasterAssignment();
     try {
       if (!assignment) throw new Error("Choose an assigned class first.");
-      const upload = await readCsv();
+      const upload = await readStudentUpload();
       if (!formMasterPreviewToken || upload.token !== formMasterPreviewToken) throw new Error("The CSV changed after preview. Preview the file again before importing.");
-      const result = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/import`, { method: "POST", body: JSON.stringify({ csvText: upload.text }) });
+      const result = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/import`, { method: "POST", body: JSON.stringify(upload.body) });
       const { summary } = result;
-      setHTML("#form-master-import-preview", `<p>Import results: ${summary.enrolled} enrolled · ${summary.pendingRegistrations} sent for ID approval · ${summary.alreadyEnrolled} already enrolled · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Status</th><th>Details</th></tr></thead><tbody>${result.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.reason || "")}</td></tr>`).join("")}</tbody></table></div>`);
+      setHTML("#form-master-import-preview", `<p>Import results: ${summary.enrolled} enrolled with existing or newly assigned IDs · ${summary.alreadyEnrolled} already enrolled · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Permanent ID</th><th>Status</th><th>Details</th></tr></thead><tbody>${result.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || row.matchedStudent?.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.reason || "")}</td></tr>`).join("")}</tbody></table></div>`);
       formMasterPreviewToken = ""; $("#form-master-commit-import").disabled = true;
       setMessage("#form-master-import-status", "Import completed. Every submitted row has a result above.", "success");
       await loadFormMasterRoster();
@@ -6210,7 +6201,7 @@ async function initializeFormMasterAdminUI() {
     const form = event.target.closest("[data-pending-registration]");
     if (!form) return;
     event.preventDefault();
-    try { await api(`/api/admin/student-registration-requests/${encodeURIComponent(form.dataset.pendingRegistration)}/approve`, { method: "POST", body: JSON.stringify({ studentId: form.elements.studentId.value.trim() }) }); setMessage("#form-master-assignment-status", "Student identity approved and enrolled.", "success"); await loadFormMasterAdminLists(); await loadStudents(); }
+    try { const saved = await api(`/api/admin/student-registration-requests/${encodeURIComponent(form.dataset.pendingRegistration)}/approve`, { method: "POST", body: "{}" }); setMessage("#form-master-assignment-status", `Student identity approved and enrolled. Permanent Student ID: ${saved.student.studentId}.`, "success"); await loadFormMasterAdminLists(); await loadStudents(); }
     catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
   });
 }
@@ -6218,7 +6209,7 @@ async function initializeFormMasterAdminUI() {
 async function loadFormMasterAdminLists() {
   const [assignments, pending] = await Promise.all([api("/api/admin/form-master/assignments"), api("/api/admin/student-registration-requests")]);
   setHTML("#form-master-assignment-list", assignments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Class</th><th>Session</th><th>Form Master</th></tr></thead><tbody>${assignments.map(item => `<tr><td>${escapeHTML(item.class.name)}</td><td>${escapeHTML(item.session.name)}</td><td>${escapeHTML(item.staffProfile.fullName)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No Form Master assignments yet.</p>');
-  setHTML("#pending-student-registrations-list", pending.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Requested class/session</th><th>Details</th><th>Approve permanent ID</th></tr></thead><tbody>${pending.map(item => `<tr><td>${escapeHTML([item.firstName,item.middleName,item.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(item.class.name)} · ${escapeHTML(item.session.name)}</td><td>${escapeHTML([item.dateOfBirth ? formatDate(item.dateOfBirth) : "",item.email || "",item.phone || ""].filter(Boolean).join(" · ") || "—")}</td><td><form class="form-grid" data-pending-registration="${escapeHTML(item.id)}"><label><span>Approved student ID</span><input name="studentId" maxlength="160" required></label><button class="button" type="submit">Approve and enroll</button></form></td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No student registrations are waiting for approval.</p>');
+  setHTML("#pending-student-registrations-list", pending.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Student</th><th>Requested class/session</th><th>Details</th><th>Approval</th></tr></thead><tbody>${pending.map(item => `<tr><td>${escapeHTML([item.firstName,item.middleName,item.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(item.class.name)} · ${escapeHTML(item.session.name)}</td><td>${escapeHTML([item.dateOfBirth ? formatDate(item.dateOfBirth) : "",item.email || "",item.phone || ""].filter(Boolean).join(" · ") || "—")}</td><td><form data-pending-registration="${escapeHTML(item.id)}"><button class="button" type="submit">Approve and assign ID</button></form></td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No student registrations are waiting for approval.</p>');
 }
 
 let centralSettingsCache;
@@ -6302,41 +6293,18 @@ function readReportSheetForm(parseCustom=true) {
   return base;
 }
 function renderReportSheetPreview(template) {
-  const host=$("#report-sheet-preview");if(!host)return;host.replaceChildren();host.className="report-sheet-preview "+(template.pageLayout==="A4_LANDSCAPE"?"landscape":"portrait");
-  const watermark=document.createElement("div");watermark.className="report-sample-watermark";watermark.textContent="SAMPLE DATA · FICTIONAL LEARNER · NOT AN ACTUAL STUDENT RECORD";host.append(watermark);
-  const vals={schoolLogo:"/assets/images/logo.png",schoolName:"ST. JOSEPH'S SCIENCE AND TECHNICAL COLLEGE MAKURDI",abbreviation:"SJSTCM",address:"Makurdi, Benue State",contacts:"0900 000 0000 · info@example.test",motto:"Diligence and Progress",reportHeading:template.heading,session:"2026/2027 · SAMPLE",term:"ANNUAL REPORT · SAMPLE",studentPhoto:"",studentName:"Chika Sample Learner (fictional)",studentId:"SAMPLE-0001",class:"JSS 2 · Sample Arm",admissionDetails:"Sample admission record",daysPresent:"58",daysAbsent:"2",totalSchoolDays:"60",average:"85.78%",overallPosition:"3rd of 28 · sample only",resultRemarks:"Good progress · sample text",affectiveAssessment:"Responsibility 4/5 · sample rating",psychomotorAssessment:"Handwriting 4/5 · sample rating",teacherComment:"A fictional comment used only to demonstrate layout.",principalComment:"Sample principal comment.",teacherName:"Sample Form Teacher",teacherSignature:"Sample signature",teacherDate:"18 Dec 2026 · sample",principalName:"Sample Principal",principalSignature:"Sample signature",principalDate:"18 Dec 2026 · sample",schoolStamp:"SAMPLE STAMP",footerText:template.footerText||"Approved and published school results."};
-  const terms={FIRST:{ca1Score:"9",ca2Score:"9",ca3Score:"9",ca4Score:"9",caScore:"36",examScore:"55",totalScore:"91",grade:"A",position:"1"},SECOND:{ca1Score:"9",ca2Score:"8",ca3Score:"9",ca4Score:"8",caScore:"34",examScore:"54",totalScore:"88",grade:"A",position:"1"},THIRD:{ca1Score:"10",ca2Score:"9",ca3Score:"9",ca4Score:"9",caScore:"37",examScore:"54",totalScore:"91",grade:"A",position:"1"}};
-  const sampleRows=[{subject:"Mathematics",scores:[91,88,91],annual:"90.00",grade:"A",remark:"Excellent"},{subject:"English Studies",scores:[83,84,87],annual:"84.67",grade:"B",remark:"Very good"},{subject:"Basic Science",scores:[80,82,86],annual:"82.67",grade:"B",remark:"Very good"}];
-  for(const section of [...template.sections].filter(row=>row.visible).sort((a,b)=>a.order-b.order)){
-    const block=document.createElement("section");block.className="report-preview-section";
-    const visibleFields=[...template.fields].filter(field=>field.visible&&field.section===section.id).sort((a,b)=>a.order-b.order);
-    const title=document.createElement("h3");title.textContent=section.label;block.append(title);
-    if(section.id==="school"){
-      const identity=document.createElement("div");identity.className="report-preview-school";const logo=visibleFields.some(f=>f.id==="schoolLogo")?document.createElement("img"):null;if(logo){logo.src=vals.schoolLogo;logo.alt="SJSTCM sample logo";identity.append(logo);}const school=document.createElement("div");school.className="report-preview-school-name";school.textContent=vals.schoolName;identity.append(school);block.append(identity);
-      const heading=document.createElement("h2");heading.textContent=template.heading;block.append(heading);
-    } else if(section.id==="results") {
-      const table=document.createElement("table"),head=document.createElement("tr"),subjectHead=document.createElement("th");subjectHead.textContent="Subject";head.append(subjectHead);
-      const visibleCols=[...template.columns].filter(col=>col.visible&&col.id!=="subject").sort((a,b)=>a.order-b.order);
-      for(const term of ["FIRST","SECOND","THIRD"]){const group=document.createElement("th");group.colSpan=Math.max(1,visibleCols.length);group.textContent=term==="FIRST"?"TERM 1":term==="SECOND"?"TERM 2":"TERM 3";head.append(group);}for(const label of ["Annual average","Grade","Remarks"]){const th=document.createElement("th");th.textContent=label;head.append(th);}table.append(head);
-      const subhead=document.createElement("tr"),blank=document.createElement("th");blank.textContent="";subhead.append(blank);for(let i=0;i<3;i++)for(const col of visibleCols){const th=document.createElement("th");th.textContent=col.label;subhead.append(th);}for(let i=0;i<3;i++){const th=document.createElement("th");th.textContent="";subhead.append(th);}table.append(subhead);
-      for(const row of sampleRows){const tr=document.createElement("tr"),subject=document.createElement("td");subject.textContent=row.subject;tr.append(subject);["FIRST","SECOND","THIRD"].forEach((term,index)=>visibleCols.forEach(col=>{const td=document.createElement("td");td.textContent=col.id==="subject"?row.subject:(terms[term][col.id]??"—");tr.append(td);}));for(const value of [row.annual,row.grade,row.remark]){const td=document.createElement("td");td.textContent=value;tr.append(td);}table.append(tr);}block.append(table);
-    } else {
-      const fields=visibleFields.filter(field=>field.id!=="reportHeading");
-      if(section.id==="student"){const grid=document.createElement("div");grid.className="report-preview-details";for(const field of fields){if(field.id==="studentPhoto"){const photo=document.createElement("div");photo.className="report-sample-photo";photo.textContent="SAMPLE PHOTO";grid.append(photo);continue;}const p=document.createElement("p"),strong=document.createElement("strong");strong.textContent=field.label+": ";p.append(strong,document.createTextNode(vals[field.id]||"Sample value"));grid.append(p);}block.append(grid);}
-      else if(section.id==="performance"){const grid=document.createElement("div");grid.className="report-preview-summary";for(const id of ["average","overallPosition","resultRemarks"]){const field=fields.find(item=>item.id===id);if(!field)continue;const cell=document.createElement("p"),label=document.createElement("strong");label.textContent=field.label;cell.append(label,document.createElement("br"),document.createTextNode(vals[id]));grid.append(cell);}block.append(grid);}
-      else {for(const field of fields){const p=document.createElement("p"),strong=document.createElement("strong");strong.textContent=field.label+": ";p.append(strong,document.createTextNode(vals[field.id]||"Sample value"));block.append(p);}}
-    }
-    if(section.id==="signatures"){const qr=document.createElement("div");qr.className="report-sample-qr";qr.textContent="SAMPLE QR\nNo live verification link";block.append(qr);}
-    host.append(block);
-  }
-  if(!host.childElementCount){const empty=document.createElement("p");empty.textContent="No sections are selected. Turn on at least one section to preview the report.";host.append(empty);}
+  const host=$("#report-sheet-preview");if(!host)return;host.replaceChildren();
+  const frame=document.createElement("iframe");frame.title="Fictional sample official report preview";frame.style.cssText="display:block;width:100%;height:760px;border:0;background:white";host.append(frame);
+  const doc=frame.contentDocument;doc.open();doc.write("<!doctype html><html><head></head><body></body></html>");doc.close();
+  window.renderOfficialReport({template,school:{name:"St. Joseph's Science and Technical College Makurdi",abbreviation:"SJSTCM",logoUrl:"/assets/images/logo.png",address:"Makurdi, Benue State",motto:"Diligence and Progress"},student:{studentId:"SAMPLE-0001",firstName:"Chika",middleName:"Sample",lastName:"Learner"},class:{name:"JSS 2 · Sample Arm"},session:{name:"2026/2027"},term:"FIRST",summary:{average:85.78,overallPosition:"3rd of 28 (sample)"},attendance:{daysPresent:58,daysAbsent:2,totalSchoolDays:60},comments:{teacher:"Fictional teacher remark for layout preview.",principal:"Fictional principal remark for layout preview."},affectiveAssessments:["Responsibility: 4/5 (sample)"],psychomotorAssessments:["Handwriting: 4/5 (sample)"],assessment:{gradeBoundaries:[{grade:"A",minimum:75},{grade:"B",minimum:65},{grade:"C",minimum:55},{grade:"D",minimum:45},{grade:"E",minimum:40},{grade:"F",minimum:0}]},results:[{subject:"Mathematics",caScore:36,examScore:55,totalScore:91,grade:"A"},{subject:"English Studies",caScore:34,examScore:50,totalScore:84,grade:"B"},{subject:"Basic Science",caScore:33,examScore:49,totalScore:82,grade:"B"}]},doc,{actions:false});
+  const banner=doc.createElement("div");banner.textContent="SAMPLE DATA · FICTIONAL LEARNER · NOT AN ACTUAL STUDENT RECORD";banner.style.cssText="position:fixed;z-index:3;top:0;left:0;right:0;text-align:center;padding:4px;background:#fff3ef;color:#9d3b26;border:1px solid #9d3b26;font:bold 11px Arial";doc.body.prepend(banner);
 }
 function initializeReportSheetDesigner() {
   if(currentUser?.role!=="ADMIN"||!alumniCan("SYSTEM_MANAGE"))return;
   const form=$("#report-sheet-form");if(!form)return;
   const preview=()=>{try{renderReportSheetPreview(readReportSheetForm());}catch(error){setMessage("#report-sheet-status",error.message,"error");}};
   form.addEventListener("input",preview);$("#report-sheet-preview-button")?.addEventListener("click",preview);
-  $("#report-sheet-print-preview")?.addEventListener("click",()=>{const popup=window.open("","_blank");if(!popup)return setMessage("#report-sheet-status","Allow pop-ups to print the fictional sample.","error");const previewNode=$("#report-sheet-preview"),doc=popup.document;doc.open();doc.write("<!doctype html><html><head><title>Fictional SJSTCM report sample</title><style>@page{size:A4 portrait;margin:12mm}body{font:11px Arial,sans-serif;color:#172c45}.report-sheet-preview{position:relative;padding:20px}.report-preview-section{margin:12px 0 18px}.report-preview-section h3{border-bottom:1px solid #b9c5d1;padding-bottom:4px}table{width:100%;border-collapse:collapse;font-size:8px}th,td{border:1px solid #8290a1;padding:3px;text-align:center}.report-sample-watermark{text-align:center;color:#9b3e21;font-weight:bold;border:2px solid #9b3e21;padding:6px}.report-preview-school{text-align:center}.report-preview-school img{width:52px;height:52px;object-fit:contain}.report-preview-school-name{font-weight:bold;font-size:17px}.report-preview-details,.report-preview-summary{display:grid;grid-template-columns:repeat(2,1fr);gap:4px 12px}.report-sample-qr{position:fixed;right:4mm;bottom:4mm;border:1px dashed #777;width:75px;height:75px;display:grid;place-items:center;text-align:center;font-size:9px;white-space:pre-line}.report-sample-photo{border:1px dashed #777;padding:18px;color:#777}.report-preview-section p{margin:4px 0}</style></head><body></body></html>");doc.querySelector("style").textContent=doc.querySelector("style").textContent.replace("A4 portrait","A4 "+(readReportSheetForm(false).pageLayout==="A4_LANDSCAPE"?"landscape":"portrait"));doc.body.innerHTML=previewNode.innerHTML;popup.focus();popup.print();});
+  $("#report-sheet-print-preview")?.addEventListener("click",()=>{const popup=window.open("","_blank");if(!popup)return setMessage("#report-sheet-status","Allow pop-ups to print the fictional sample.","error");const frame=$("#report-sheet-preview iframe"),doc=popup.document;doc.open();doc.write(frame?.contentDocument?.documentElement?.outerHTML||"<!doctype html><html><body></body></html>");doc.close();popup.focus();popup.print();});
   $("#report-sheet-reset")?.addEventListener("click",async()=>{try{const data=await api("/api/admin/settings");renderReportSheetControls(data.defaultReportSheet);}catch(error){setMessage("#report-sheet-status",error.message,"error");}});
   form.addEventListener("submit",async event=>{event.preventDefault();try{const template=readReportSheetForm(),reason=form.elements.reason.value;await api("/api/admin/settings/reportSheet",{method:"PUT",body:JSON.stringify({reason,settings:template})});setMessage("#report-sheet-status","Report-sheet layout saved and versioned.","success");const data=await api("/api/admin/settings");renderReportSheetControls(data.settings.reportSheet);form.elements.reason.value=reason;}catch(error){setMessage("#report-sheet-status",error.message,"error");}});
 }

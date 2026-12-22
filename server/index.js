@@ -29,6 +29,7 @@ import { registerPublicDirectoryRoutes } from "./public-directory-routes.js";
 import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEmailVerificationRoutes } from "./email-verification.js";
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
+import { assignNextStudentId } from "./student-id.js";
 
 
 // ============================================================
@@ -1818,7 +1819,6 @@ app.post(
         // ------------------------------------------------------
 
         if (
-          !studentId?.trim() ||
           !firstName?.trim() ||
           !lastName?.trim()
         ) {
@@ -1830,7 +1830,7 @@ app.post(
 
           return res.status(400).json({
             error:
-              "Student ID, first name and last name are required."
+              "First name and last name are required."
           });
 
         }
@@ -1850,7 +1850,12 @@ app.post(
           return res.status(400).json({ error: "Student status is invalid." });
         }
 
-        if (studentId.trim().length > 80 || firstName.trim().length > 100 || lastName.trim().length > 100 || (middleName && middleName.trim().length > 100)) {
+        if (studentId?.trim()) {
+          deleteUploadedFile(req.file?.path);
+          return res.status(400).json({ error: "Permanent Student IDs are assigned automatically and cannot be entered manually." });
+        }
+
+        if (firstName.trim().length > 100 || lastName.trim().length > 100 || (middleName && middleName.trim().length > 100)) {
           deleteUploadedFile(req.file?.path);
           return res.status(400).json({ error: "Student ID or name exceeds the allowed length." });
         }
@@ -1921,13 +1926,14 @@ app.post(
           await prisma.$transaction(
             async tx => {
 
+              const permanentStudentId = await assignNextStudentId(tx);
+
               const created =
                 await tx.student.create({
 
                   data: {
 
-                    studentId:
-                      studentId.trim(),
+                    studentId: permanentStudentId,
 
                     firstName:
                       firstName.trim(),

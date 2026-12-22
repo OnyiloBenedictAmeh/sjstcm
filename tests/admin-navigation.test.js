@@ -98,13 +98,14 @@ test("Form Master roster navigation is permission-gated and has a matching manag
   assert.match(html, /id="form-master-assignment-select"/);
 });
 
-test("Form Master CSV workflow exposes preview, row feedback, and central ID approval", () => {
+test("Form Master CSV and Excel workflow exposes preview, row feedback and automatic IDs", () => {
   for (const id of ["form-master-csv-form", "form-master-preview-import", "form-master-commit-import", "form-master-import-preview", "form-master-individual-form", "form-master-assignment-form", "pending-student-registrations-list"]) assert.match(html, new RegExp(`id="${id}"`));
-  assert.match(html, /accept="\.csv,text\/csv"/);
+  assert.match(html, /accept="[^"]*\.xlsx[^"]*\.csv[^"]*"/);
   assert.match(js, /\/preview`/);
   assert.match(js, /\/import`/);
-  assert.match(js, /The CSV changed after preview/);
-  assert.match(js, /central student ID approval/);
+  assert.match(js, /changed after preview/);
+  assert.match(js, /Permanent Student ID: \$\{response\.student\.studentId\}/);
+  assert.match(js, /workbookBase64/);
   assert.match(js, /student-registration-requests/);
 });
 

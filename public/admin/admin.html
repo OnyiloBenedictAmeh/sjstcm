@@ -484,7 +484,7 @@
 
           <article class="panel" id="pending-student-registrations-admin" hidden>
             <div class="panel-header"><div><span class="panel-kicker">CENTRAL ID APPROVAL</span><h3>Pending student registrations</h3></div><button class="button secondary" id="refresh-pending-student-registrations" type="button">Refresh</button></div>
-            <p class="muted">Form Masters cannot assign permanent student IDs. Review each identity and enter an approved ID to create the student and enrollment.</p>
+            <p class="muted">Review pending legacy registrations. New permanent IDs are assigned automatically after approval.</p>
             <div id="pending-student-registrations-list"></div>
           </article>
         </section>
@@ -500,15 +500,15 @@
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">INDIVIDUAL ENTRY</span><h3>Add student to roster</h3></div></div>
               <form id="form-master-individual-form" class="admin-form">
                 <label><span>Existing permanent student ID <small>(for an existing student)</small></span><input name="studentId" maxlength="160" autocomplete="off"></label>
-                <p class="muted">For a new student, leave the ID blank. Their details will be sent for central ID approval.</p>
+                <p class="muted">Leave the ID blank for a new student. A permanent ID is assigned automatically during registration.</p>
                 <div class="form-grid"><label><span>First name</span><input name="firstName" maxlength="160" required></label><label><span>Middle name</span><input name="middleName" maxlength="160"></label><label><span>Last name</span><input name="lastName" maxlength="160" required></label></div>
                 <div class="form-grid"><label><span>Date of birth <small>(helps identity matching)</small></span><input name="dateOfBirth" type="date"></label><label><span>Email</span><input name="email" type="email" maxlength="160"></label><label><span>Phone</span><input name="phone" maxlength="160"></label></div>
                 <button class="button" type="submit">Add to roster or request registration</button>
               </form>
             </article>
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CSV IMPORT</span><h3>Import student names</h3></div></div>
-              <p>CSV columns: First Name, Last Name, Middle Name, Student ID, Date of Birth, Email, Gender, Phone. Student ID is optional; new students without an existing ID go to central approval.</p>
-              <form id="form-master-csv-form" class="admin-form"><label><span>CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required></label><div class="form-actions"><button class="button secondary" type="button" id="form-master-preview-import">Preview import</button><button class="button" type="button" id="form-master-commit-import" disabled>Import valid rows</button></div></form>
+              <p>Import an Excel workbook or CSV with First Name, Last Name, Middle Name, Student ID, Date of Birth, Email, Gender and Phone columns. Existing students are matched first; new IDs are assigned automatically during import.</p>
+              <form id="form-master-csv-form" class="admin-form"><label><span>Excel workbook (.xlsx) or CSV file</span><input name="csvFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.csv,text/csv" required></label><div class="form-actions"><button class="button secondary" type="button" id="form-master-preview-import">Preview import</button><button class="button" type="button" id="form-master-commit-import" disabled>Import valid rows</button></div></form>
               <p id="form-master-import-status" class="form-status" role="status" aria-live="polite"></p><div id="form-master-import-preview"></div>
             </article>
           </div>
@@ -691,7 +691,7 @@
         </section>
 
         <section class="admin-section" id="section-report-sheet" hidden>
-          <div class="section-intro"><div><span class="eyebrow">PRINT DESIGN</span><h2>Annual Report Sheet Designer</h2><p>Set the page, choose which supported report details to show, then check the sample before saving. Saved layouts remain versioned with School Settings.</p></div><button class="button secondary" id="report-sheet-reset" type="button">Restore school default</button></div>
+          <div class="section-intro"><div><span class="eyebrow">PRINT DESIGN</span><h2>Official Student Report Sheet Designer</h2><p>Set the page, choose which supported report details to show, then check the sample before saving. School name and official crest come from School Settings. Saved layouts remain versioned with School Settings.</p></div><button class="button secondary" id="report-sheet-reset" type="button">Restore school default</button></div>
           <div id="report-sheet-status" class="form-status" role="status" aria-live="polite"></div>
           <form id="report-sheet-form" class="admin-form">
             <section class="report-designer-group" aria-labelledby="designer-layout-title"><h3 id="designer-layout-title">1. School &amp; Layout</h3><p>Choose paper direction and the heading printed at the top of the report. School name and logo come from School Settings.</p><div class="form-grid"><label><span>Paper orientation</span><select name="pageLayout"><option value="A4_PORTRAIT">Portrait · taller page</option><option value="A4_LANDSCAPE">Landscape · wider tables</option></select><small>Choose landscape if the subject table needs more width.</small></label><label><span>Report title</span><input name="heading" maxlength="120" required><small>This title appears below the school name.</small></label></div><label><span>Footer note</span><textarea name="footerText" rows="2" maxlength="500"></textarea><small>Optional text printed at the bottom of the report.</small></label></section>
@@ -1508,12 +1508,6 @@
 
           <div class="form-grid">
             <label>
-              <span> Student ID </span>
-
-              <input name="studentId" required />
-            </label>
-
-            <label>
               <span> Status </span>
 
               <select name="status">
@@ -1628,7 +1622,8 @@
               Cancel
             </button>
 
-            <button class="button" type="submit">Create Student</button>
+            <button class="button" type="submit" value="create">Create Student</button>
+            <button class="button secondary" type="submit" value="addAnother">Create &amp; Add Another</button>
           </div>
 
           <p class="form-status" id="add-student-status"></p>
@@ -1769,6 +1764,7 @@
   ========================================================== -->
 
     <script src="js/staff-create-attempt.js"></script>
+    <script src="js/official-report.js"></script>
     <script src="js/admin.js"></script>
   </body>
 </html>

@@ -13,11 +13,11 @@ const reportFields = [
   ["teacherName","Teacher name","signatures"],["teacherSignature","Teacher signature","signatures"],["teacherDate","Teacher date","signatures"],["principalName","Principal name","signatures"],["principalSignature","Principal signature","signatures"],["principalDate","Principal date","signatures"],["schoolStamp","School stamp","signatures"],
   ["footerText","Footer text","footer"]
 ];
-const reportColumns = [["subject","Subject"],["ca1Score","CA1"],["ca2Score","CA2"],["ca3Score","CA3"],["ca4Score","CA4"],["caScore","CA subtotal"],["examScore","Examination"],["totalScore","Total"],["grade","Grade"],["position","Position"]];
+const reportColumns = [["subject","Subject"],["caScore","CA (40)"],["examScore","Examination (60)"],["totalScore","Total (100)"],["grade","Grade"]];
 export function defaultReportSheet() {
   return {
     pageLayout: "A4_PORTRAIT",
-    heading: "STUDENT REPORT SHEET",
+    heading: "OFFICIAL STUDENT REPORT SHEET",
     sections: reportSections.map((id, order) => ({ id, label: id.replace(/(^|[A-Z])/g, " $1").replace(/^./, x => x.toUpperCase()).trim(), visible: true, order: order + 1 })),
     fields: reportFields.map(([id,label,section], order) => ({ id,label,section,visible:true,order:order+1 })),
     columns: reportColumns.map(([id,label],order)=>({id,label,visible:true,order:order+1})),

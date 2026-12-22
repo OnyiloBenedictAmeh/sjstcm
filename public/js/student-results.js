@@ -129,75 +129,10 @@ async function printOfficialResultCard() {
     const response = await fetch("/api/student/results/card?" + query, { credentials: "include", cache: "no-store" });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.error || "The official result card is unavailable.");
-    const doc = popup.document;
-    doc.open(); doc.write("<!doctype html>"); doc.close();
-    doc.title = "Official student result card";
-    const template = payload.template || {}, portrait = template.pageLayout !== "A4_LANDSCAPE";
-    const style = doc.createElement("style");
-    style.textContent = "@page{size:A4 "+(portrait?"portrait":"landscape")+";margin:12mm}*{box-sizing:border-box}body{font:12px Arial,sans-serif;color:#15243a;margin:0}header{text-align:center;border-bottom:3px solid #142c4f;padding-bottom:12px;margin-bottom:14px}header img{width:68px;height:68px;object-fit:contain}h1{font-size:20px;margin:6px}h2{font-size:15px;margin:8px 0}h3{font-size:13px;margin:13px 0 6px;border-bottom:1px solid #9aa8b8;padding-bottom:4px}.identity,.report-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 18px}.report-field{margin:2px 0}.report-field strong{margin-right:4px}.student-photo{max-width:88px;max-height:105px;object-fit:cover;float:right}table{width:100%;border-collapse:collapse;margin-top:8px;font-size:10px}th,td{border:1px solid #8290a1;padding:5px;text-align:left}th{background:#e9eef5}.report-section{margin:10px 0}.report-footer{margin-top:18px;border-top:1px solid #9aa8b8;padding-top:8px;color:#43536a}.signature-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:12px}.signature-line{border-top:1px solid #586779;margin-top:22px;padding-top:4px}@media print{button{display:none}}";
-    doc.head.append(style);
-    const body=doc.body;body.replaceChildren();
-    const fields=Array.isArray(template.fields)?template.fields:[],columns=Array.isArray(template.columns)?template.columns:[];
-    const sections=(template.sections||[]).filter(section=>section.visible).sort((a,b)=>a.order-b.order);
-    const fieldById=new Map(fields.map(field=>[field.id,field]));
-    const studentName=[payload.student?.firstName,payload.student?.middleName,payload.student?.lastName].filter(Boolean).join(" ");
-    const values={
-      schoolName:payload.school?.name,abbreviation:payload.school?.abbreviation,address:payload.school?.address,
-      contacts:[payload.school?.phone,payload.school?.email].filter(Boolean).join(" · "),motto:payload.school?.motto,
-      reportHeading:template.heading,session:payload.session?.name,term:termLabel(payload.term),
-      studentName,studentId:payload.student?.studentId,class:payload.class?.name,
-      admissionDetails:[payload.student?.dateOfBirth?"Date of birth: "+new Date(payload.student.dateOfBirth).toLocaleDateString():"",payload.student?.gender].filter(Boolean).join(" · "),
-      daysPresent:payload.attendance?.daysPresent,daysAbsent:payload.attendance?.daysAbsent,totalSchoolDays:payload.attendance?.totalSchoolDays,
-      average:payload.summary?.average==null?null:Number(payload.summary.average).toFixed(2)+" / 100",
-      overallPosition:payload.summary?.overallPosition,resultRemarks:payload.summary?.remarks,
-      affectiveAssessment:payload.affectiveAssessments,psychomotorAssessment:payload.psychomotorAssessments,
-      teacherComment:payload.comments?.teacher,principalComment:payload.comments?.principal,
-      teacherName:payload.signatures?.teacherName,teacherSignature:payload.signatures?.teacherSignature,teacherDate:payload.signatures?.teacherDate,
-      principalName:payload.signatures?.principalName,principalSignature:payload.signatures?.principalSignature,principalDate:payload.signatures?.principalDate,
-      schoolStamp:payload.signatures?.schoolStamp,footerText:payload.school?.receiptFooter||template.footerText
-    };
-    function addField(parent,id,value) {
-      const config=fieldById.get(id);
-      if(!config?.visible||value==null||value===""||(Array.isArray(value)&&!value.length))return false;
-      if(id==="schoolLogo"||id==="studentPhoto"){
-        const url=String(value);if(!(url.startsWith("/")||/^https:\/\//i.test(url)))return false;
-        const image=doc.createElement("img");image.src=url;image.alt=id==="schoolLogo"?"School badge":"Student photograph";image.className=id==="studentPhoto"?"student-photo":"";
-        image.addEventListener("error",()=>image.remove(),{once:true});parent.append(image);return true;
-      }
-      const item=doc.createElement("p");item.className="report-field";
-      const label=doc.createElement("strong");label.textContent=config.label+": ";item.append(label);
-      const text=Array.isArray(value)?value.map(entry=>typeof entry==="string"?entry:JSON.stringify(entry)).join(", "):String(value);
-      item.append(doc.createTextNode(text));parent.append(item);return true;
-    }
-    const dataForField={...values,schoolLogo:payload.school?.logoUrl,studentPhoto:payload.student?.photoUrl};
-    for(const section of sections){
-      if(section.id==="school"){
-        const header=doc.createElement("header");header.className="report-section";
-        for(const key of ["schoolLogo","schoolName","abbreviation","address","contacts","motto"])addField(header,key,dataForField[key]);
-        body.append(header);continue;
-      }
-      const sectionFields=fields.filter(field=>field.section===section.id&&field.visible).sort((a,b)=>a.order-b.order);
-      if(section.id==="results"){
-        if(!Array.isArray(payload.results)||!payload.results.length)continue;
-        const wrap=doc.createElement("section");wrap.className="report-section";
-        const title=doc.createElement("h3");title.textContent=section.label;wrap.append(title);
-        const table=doc.createElement("table"),thead=doc.createElement("thead"),heading=doc.createElement("tr"),tbody=doc.createElement("tbody");
-        const shown=columns.filter(column=>column.visible).sort((a,b)=>a.order-b.order);
-        for(const column of shown){const th=doc.createElement("th");th.scope="col";th.textContent=column.label;heading.append(th);}
-        thead.append(heading);table.append(thead,tbody);
-        for(const result of payload.results){const row=doc.createElement("tr");for(const column of shown){const cell=doc.createElement("td");let value=result[column.id];if(result.attendance==="ABSENT"&&column.id!=="subject")value=column.id==="grade"?"Absent":null;cell.textContent=value==null?"—":String(value);row.append(cell);}tbody.append(row);}
-        wrap.append(table);body.append(wrap);continue;
-      }
-      const sectionValues=sectionFields.map(field=>[field.id,field.id==="studentPhoto"?payload.student?.photoUrl:dataForField[field.id]]);
-      if(!sectionValues.some(([,value])=>value!=null&&value!==""&&(!Array.isArray(value)||value.length)))continue;
-      const wrap=doc.createElement("section");wrap.className="report-section";
-      const title=doc.createElement("h3");title.textContent=section.label;wrap.append(title);
-      if(section.id==="student")wrap.classList.add("identity");if(section.id==="footer")wrap.classList.add("report-footer");
-      for(const [id,value] of sectionValues)addField(wrap,id,value);
-      body.append(wrap);
-    }
+    const doc = popup.document; doc.open(); doc.write("<!doctype html>"); doc.close();
+    window.renderOfficialReport(payload, doc);
     status.textContent="Official report card authorized. Use the print dialog to print or save a copy.";
-    popup.focus();popup.print();
+    popup.focus();
   }catch(error){popup.close();status.textContent=error.message||"Unable to open the official result card.";}
 }
 async function fetchResults(sessionId, term) {

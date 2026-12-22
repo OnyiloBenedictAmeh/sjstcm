@@ -146,13 +146,17 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       }
       const cardAddress = settings?.schoolAddress || settings?.schoolProfile?.address;
       if (!clean(cardAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
-      const [results, exemptions] = await Promise.all([
+      const [results, exemptions, requirements] = await Promise.all([
         prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } }),
-        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: enrollment.classId } }, include: { requirement: { select: { subjectId: true } } } })
+        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: enrollment.classId } }, include: { requirement: { select: { subjectId: true, subject: { select: { name: true } } } } } }),
+        prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId }, include: { subject: { select: { id: true, name: true } } }, orderBy: { subject: { name: "asc" } } })
       ]);
-      const mappedResults = results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }));
+      const resultBySubject = new Map(results.map(row => [row.subjectId, row]));
+      const exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
+      const mappedResults = requirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
       const policies = config.resultPolicies || {}, eligibleScores = [], reviewCases = [];
       for (const row of mappedResults) {
+        if (row.notTaught) continue;
         const score = row.attendance === "ABSENT" || row.totalScore == null ? null : row.totalScore;
         if (score != null) eligibleScores.push(score);
         else {
@@ -198,9 +202,14 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       }
       const cardAddress = settings?.schoolAddress || settings?.schoolProfile?.address;
       if (!clean(cardAddress)) return fail(res, "The school address has not been configured for official result cards.", 409);
-      const results = await prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } });
-      const mappedResults = results.map(({ subject, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }) => ({ subject: subject.name, ca1Score, ca2Score, ca3Score, ca4Score, caScore, examScore, totalScore, grade, position, attendance }));
-      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTC", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, summary: { average: mappedResults.length ? mappedResults.reduce((sum, row) => sum + (row.totalScore || 0), 0) / mappedResults.length : null }, results: mappedResults });
+      const [results, exemptions, requirements] = await Promise.all([
+        prisma.studentSubjectResult.findMany({ where: { studentId: student.id, resultPeriodId: period.id, classId: enrollment.classId, submission: { status: "APPROVED" } }, include: { subject: { select: { name: true } } }, orderBy: { subject: { name: "asc" } } }),
+        prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: period.id, requirement: { classId: enrollment.classId } }, include: { requirement: { select: { subjectId: true, subject: { select: { name: true } } } } } }),
+        prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId }, include: { subject: { select: { id: true, name: true } } }, orderBy: { subject: { name: "asc" } } })
+      ]);
+      const resultBySubject = new Map(results.map(row => [row.subjectId, row])), exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
+      const mappedResults = requirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
+      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTCM", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, summary: { average: results.length ? results.reduce((sum, row) => sum + (row.totalScore || 0), 0) / results.length : null }, results: mappedResults });
     } catch { return fail(res, "Unable to load official result card.", 500); }
   });
 

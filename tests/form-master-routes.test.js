@@ -2,7 +2,8 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import { createServer } from "node:http";
-import { parseStudentCsv, registerFormMasterRoutes } from "../server/form-master-routes.js";
+import ExcelJS from "exceljs";
+import { parseStudentCsv, parseStudentWorkbook, registerFormMasterRoutes } from "../server/form-master-routes.js";
 
 const tables = ["staffProfile", "formMasterAssignment", "class", "session", "student", "enrollment", "pendingStudentRegistration"];
 const db = Object.fromEntries(tables.map(name => [name, []]));
@@ -61,6 +62,7 @@ function model(name) {
 }
 const prisma = Object.fromEntries(tables.map(name => [name, model(name)]));
 prisma.$transaction = callback => callback(prisma);
+prisma.$executeRaw = async () => 0;
 const auth = (req, res, next) => {
   const user = req.get("x-user");
   if (!users[user]) return res.status(401).json({ error: "Authentication required" });
@@ -104,6 +106,17 @@ test("CSV parser supports quoted fields and reports malformed or oversized input
   assert.match(parseStudentCsv("First Name,Other\nAda,O").error, /Last Name/);
 });
 
+test("Excel workbook parser reuses registration validation and duplicate columns", async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Students");
+  sheet.addRow(["First Name", "Last Name", "Student ID", "Date of Birth"]);
+  sheet.addRow(["Chika", "Eze", "", new Date("2012-05-06T00:00:00Z")]);
+  const parsed = await parseStudentWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+  assert.equal(parsed.rows[0].firstName, "Chika");
+  assert.equal(parsed.rows[0].lastName, "Eze");
+  assert.equal(parsed.rows[0].dateOfBirth, "2012-05-06");
+});
+
 test("Form Master authorization is current, permissioned and isolated to assigned class", async () => {
   assert.equal((await call("/api/form-master/assignments", null)).status, 401);
   assert.equal((await call("/api/form-master/assignments", "student")).status, 403);
@@ -141,6 +154,15 @@ test("individual entry can enroll an existing student by a reliable email match"
   assert.equal(db.enrollment.find(row => row.classId === "c1").studentId, "s1");
 });
 
+test("individual Form Master registration creates a new student with an automatic permanent ID", async () => {
+  const response = await call("/api/form-master/classes/c1/sessions/y1/roster", "fm", "POST", { firstName: "Chika", lastName: "Eze", dateOfBirth: "2012-05-06" });
+  const body = await response.json();
+  assert.equal(response.status, 201);
+  assert.equal(body.type, "CREATED");
+  assert.equal(body.student.studentId, "SJSTCM/0001");
+  assert.equal(db.enrollment.find(row => row.studentId === body.student.id).classId, "c1");
+});
+
 test("preview warns about duplicates and invalid CSV data without silently dropping rows", async () => {
   const response = await call("/api/form-master/classes/c1/sessions/y1/preview", "fm", "POST", { csvText: "First Name,Last Name,Student ID,Date of Birth\nAda,Okafor,SJ-100,2012-04-05\nAda,Okafor,SJ-100,2012-04-05\nNew,Student,,2020-02-30\n" });
   const body = await response.json();
@@ -150,19 +172,21 @@ test("preview warns about duplicates and invalid CSV data without silently dropp
   assert.equal(body.summary.rejected, 2);
 });
 
-test("new identities enter central ID approval before student creation; approval creates enrollment", async () => {
+test("new Excel/CSV import identities receive automatic permanent IDs after duplicate checks", async () => {
   const importResponse = await call("/api/form-master/classes/c1/sessions/y1/import", "fm", "POST", { csvText: "First Name,Last Name,Date of Birth\nChika,Eze,2012-05-06\n" });
   const imported = await importResponse.json();
-  assert.equal(imported.summary.pendingRegistrations, 1);
-  assert.equal(db.student.length, 2, "Form Master import does not create a student or invent an ID");
-  assert.equal(db.pendingStudentRegistration.length, 1);
-  const requestId = imported.rows[0].registrationId;
-  assert.ok(requestId, JSON.stringify(imported));
-  const approved = await call(`/api/admin/student-registration-requests/${requestId}/approve`, "admin", "POST", { studentId: "CENTRAL-APPROVED-900" });
-  assert.equal(approved.status, 200);
-  const result = await approved.json();
-  assert.equal(result.student.studentId, "CENTRAL-APPROVED-900");
-  assert.equal(db.enrollment.find(row => row.studentId === result.student.id).classId, "c1");
+  assert.equal(imported.summary.enrolled, 1);
+  assert.equal(imported.rows[0].studentId, "SJSTCM/0001");
+  assert.equal(db.student.length, 3);
+  assert.equal(db.enrollment.find(row => row.studentId === db.student[2].id).classId, "c1");
+});
+
+test("legacy pending registrations receive automatic IDs without manual entry", async () => {
+  db.pendingStudentRegistration.push({ id: "legacy-request", identityKey: "legacy-hash", status: "PENDING", firstName: "Musa", middleName: null, lastName: "Ede", dateOfBirth: null, email: null, gender: null, phone: null, classId: "c1", sessionId: "y1" });
+  const response = await call("/api/admin/student-registration-requests/legacy-request/approve", "admin", "POST", {});
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.student.studentId, "SJSTCM/0001");
   assert.equal(db.pendingStudentRegistration[0].status, "APPROVED");
 });
 
@@ -170,7 +194,7 @@ test("duplicate import rows and unknown permanent IDs are explicitly rejected", 
   const response = await call("/api/form-master/classes/c1/sessions/y1/import", "fm", "POST", { csvText: "First Name,Last Name,Student ID\nFresh,Name,,\nFresh,Name,,\nUnknown,Identity,SJ-404\n" });
   const body = await response.json();
   assert.equal(response.status, 200);
-  assert.equal(body.rows[0].status, "PENDING_REGISTRATION");
+  assert.equal(body.rows[0].status, "ENROLLED");
   assert.equal(body.rows[1].status, "DUPLICATE_FILE_ROW");
   assert.equal(body.rows[2].status, "REJECTED");
   assert.equal(body.summary.rejected, 2);

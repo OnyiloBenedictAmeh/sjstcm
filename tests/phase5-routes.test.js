@@ -37,7 +37,7 @@ const prisma = {
   promotionPolicy: { upsert: async () => ({ id: "default", minimumAverage: 40, subjectRequirements: [] }), update: async ({data}) => ({id:"default",...data}), findUnique: async () => ({id:"default",minimumAverage:state.central.promotion.minimumAverage,subjectRequirements:state.central.promotion.subjectRequirements}) },
   promotionSubjectRequirement: { deleteMany: async () => ({count:0}), create: async ({data}) => data },
   promotionPolicyAudit: { create: async ({data}) => data },
-  classSubjectRequirement: { findMany: async () => [{ subjectId: "math" }] },
+  classSubjectRequirement: { findMany: async () => [{ subjectId: "math", subject: { id: "math", name: "Math" } }] },
   subject: { findMany: async ({where}) => [{id:"math"}].filter(row => !where?.id?.in || where.id.in.includes(row.id)) },
   resultSubmission: { findMany: async () => [{ results: [{ studentId: state.studentId, subjectId: "math", attendance: "PRESENT", totalScore: 70 }] }] },
   class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? "JSS 1" : "JSS 2" }) },
@@ -49,7 +49,7 @@ const prisma = {
   promotionDecision: { findFirst: async () => null, create: async ({ data }) => { const row = { id: `decision-${state.decisions.length + 1}`, ...data }; state.decisions.push(row); return row; } },
   resultPeriod: { findUnique: async () => ({ id: "period-1", sessionId: state.sessionId, term: state.term, settingsVersionId: state.periodVersionId, session: { id: state.sessionId, name: "2026/2027" } }) },
   classResultPublication: { findFirst: async () => ({ id: "pub-1" }) },
-  studentSubjectResult: { findMany: async () => [{ subject: { name: "Math" }, ca1Score: 8, ca2Score: 8, ca3Score: 8, ca4Score: 8, caScore: 32, examScore: 50, totalScore: 82, grade: "A", position: 1, attendance: "PRESENT" }] }
+  studentSubjectResult: { findMany: async () => [{ subjectId: "math", subject: { name: "Math" }, ca1Score: 8, ca2Score: 8, ca3Score: 8, ca4Score: 8, caScore: 32, examScore: 50, totalScore: 82, grade: "A", position: 1, attendance: "PRESENT" }] }
   ,resultSubjectExemption: { findMany: async () => [] }
 };
 

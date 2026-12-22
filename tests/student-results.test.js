@@ -32,9 +32,10 @@ test("versioned result policies count configured zeroes and report unresolved ca
 });
 
 test("Student Portal separates published term results from legacy AcademicRecord history", async () => {
-  const [html, js] = await Promise.all([
+  const [html, js, renderer] = await Promise.all([
     readFile(new URL("../public/student/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/js/student-results.js", import.meta.url), "utf8")
+    readFile(new URL("../public/js/student-results.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/js/official-report.js", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="term-results-session"/);
   assert.match(html, /id="term-results-term"/);
@@ -48,9 +49,10 @@ test("Student Portal separates published term results from legacy AcademicRecord
 });
 
 test("official result-card printing calls the protected identity-scoped card endpoint", async () => {
-  const [html, js] = await Promise.all([
+  const [html, js, renderer] = await Promise.all([
     readFile(new URL("../public/student/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/js/student-results.js", import.meta.url), "utf8")
+    readFile(new URL("../public/js/student-results.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/js/official-report.js", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="official-result-card"/);
   assert.match(js, /api\/student\/results\/card\?/);
@@ -58,11 +60,26 @@ test("official result-card printing calls the protected identity-scoped card end
   assert.match(js, /credentials: "include"/);
   assert.match(js, /response\.ok/);
   assert.match(js, /payment authorization/);
-  assert.match(js, /payload\.template/);
-  assert.match(js, /columns\.filter\(column\s*=>\s*column\.visible\)/);
-  assert.match(js, /template\.sections\|\|\[\]\)\.filter/);
-  assert.match(js, /doc\.createTextNode/);
-  assert.match(js, /popup\.print\(\)/);
+  assert.match(js, /renderOfficialReport\(payload, doc\)/);
+  assert.match(renderer, /payload\.template/);
+  assert.match(renderer, /payload\.results\|\|\[\]/);
+  assert.match(renderer, /STUDENT ID/);
+  assert.match(renderer, /report-watermark/);
+  assert.match(renderer, /CA \(40\)/);
+  assert.match(renderer, /Examination \(60\)/);
+  assert.match(renderer, /doc\.createTextNode/);
+  assert.match(renderer, /doc\.defaultView\.print\(\)/);
   assert.match(js, /textContent/);
   assert.doesNotMatch(js, /innerHTML/);
+});
+
+test("official report renderer preserves all supplied subjects and printable page structure", async () => {
+  const renderer = await readFile(new URL("../public/js/official-report.js", import.meta.url), "utf8");
+  assert.match(renderer, /for\(const result of payload\.results\|\|\[\]\)/);
+  assert.match(renderer, /break-inside:avoid/);
+  assert.match(renderer, /table-header-group/);
+  assert.match(renderer, /opacity:\.065/);
+  assert.match(renderer, /Grading Key/);
+  assert.match(renderer, /Principal's Remark/);
+  assert.doesNotMatch(renderer, /Admission Number/);
 });
