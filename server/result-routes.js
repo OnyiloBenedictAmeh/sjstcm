@@ -107,21 +107,41 @@ function marksheetValue(cell) {
 }
 
 async function marksheetRoster(prisma, { classId, sessionId, term }) {
-  const [classRow, session, period, enrollments, registrations] = await Promise.all([
+  const [classRow, session, period, enrollments, registrations, requirements] = await Promise.all([
     prisma.class.findUnique({ where: { id: classId } }),
     prisma.session.findUnique({ where: { id: sessionId } }),
     prisma.resultPeriod.findFirst({ where: { sessionId, term } }),
-    prisma.enrollment.findMany({ where: { classId, sessionId, status: ACTIVE_ENROLLMENT }, include: { student: true }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] }),
-    prisma.studentSubjectRegistration.findMany({ where: { classId, sessionId, term, status: "REGISTERED" }, include: { subject: true } })
+    prisma.enrollment.findMany({ where: { classId, sessionId, status: ACTIVE_ENROLLMENT }, include: { student: true, departmentAssignments: { where: { term }, include: { department: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] }),
+    prisma.studentSubjectRegistration.findMany({ where: { classId, sessionId, term, status: "REGISTERED" }, include: { subject: true } }),
+    prisma.classSubjectRequirement.findMany({ where: { classId, sessionId, OR: [{ term: null }, { term }] }, include: { subject: true } })
   ]);
   if (!classRow || !session || !period) return null;
   const enrolledIds = new Set(enrollments.map(row => row.id));
   const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId));
-  const subjects = [...new Map(validRegistrations.map(row => [row.subjectId, row.subject])).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const departmentIds = [...new Set(validRegistrations.map(row => row.departmentId).filter(Boolean))];
+  const registrationKey = new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
+  const applicableRequirements = requirements.filter(requirement => enrollments.some(enrollment => {
+    const departmentId = enrollment.departmentAssignments?.find(assignment => assignment.term === term)?.departmentId || null;
+    return requirement.departmentId == null || requirement.departmentId === departmentId;
+  }));
+  // Older classes have curriculum requirements but no persisted per-student registration rows.
+  // Use only configured curriculum as a read-only compatibility source; never create registrations.
+  if (validRegistrations.length === 0) {
+    for (const enrollment of enrollments) {
+      const departmentId = enrollment.departmentAssignments?.find(assignment => assignment.term === term)?.departmentId || null;
+      for (const requirement of requirements) {
+        if (requirement.departmentId == null || requirement.departmentId === departmentId) registrationKey.add(`${enrollment.id}:${requirement.subjectId}`);
+      }
+    }
+  }
+  const subjectById = new Map(validRegistrations.map(row => [row.subjectId, row.subject]));
+  for (const requirement of applicableRequirements) if (!validRegistrations.length) subjectById.set(requirement.subjectId, requirement.subject);
+  const subjects = [...subjectById.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const departmentIds = [...new Set([
+    ...validRegistrations.map(row => row.departmentId).filter(Boolean),
+    ...enrollments.flatMap(enrollment => enrollment.departmentAssignments?.filter(assignment => assignment.term === term).map(assignment => assignment.departmentId) || [])
+  ])];
   const departments = departmentIds.length ? await prisma.department.findMany({ where: { id: { in: departmentIds } } }) : [];
   const departmentById = new Map(departments.map(row => [row.id, row.name]));
-  const registrationKey = new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
   return { classRow, session, period, enrollments, subjects, departmentById, registrationKey, registrations: validRegistrations };
 }
 

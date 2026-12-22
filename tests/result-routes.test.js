@@ -54,9 +54,11 @@ function model(name) {
     findFirst: async ({ where = {} } = {}) => rows().find(row => matches(row, where, name)) || null,
     findMany: async ({ where = {}, include = {} } = {}) => rows().filter(row => matches(row, where, name)).map(row => {
       const copy = structuredClone(row);
+      if (name === "classSubjectRequirement" && include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
       if (name === "classSubjectRequirement" && include.exemptions) copy.exemptions = db.resultSubjectExemption.filter(item => item.requirementId === row.id && (!include.exemptions.where?.resultPeriodId || item.resultPeriodId === include.exemptions.where.resultPeriodId));
       if (name === "resultPeriod" && include.session) copy.session = structuredClone(db.session.find(item => item.id === row.sessionId));
       if (name === "enrollment" && include.student) copy.student = structuredClone(db.student.find(item => item.id === row.studentId));
+      if (name === "enrollment" && include.departmentAssignments) copy.departmentAssignments = db.enrollmentDepartmentAssignment?.filter(item => item.enrollmentId === row.id && item.term === include.departmentAssignments.where?.term).map(item => ({ ...structuredClone(item), department: structuredClone(db.department.find(department => department.id === item.departmentId)) })) || [];
       if (name === "studentSubjectRegistration" && include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
       if (name === "studentSubjectResult") {
         if (include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
@@ -72,7 +74,7 @@ function model(name) {
       return copy;
     }),
     create: async ({ data }) => {
-      const row = { id: `${name}-${rows().length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...(name === "subject" ? { isActive: true } : {}), ...(name === "resultSubmission" ? { status: "DRAFT" } : {}), ...(name === "studentSubjectResult" ? { attendance: "PRESENT" } : {}), ...structuredClone(data) };
+      const row = { id: `${name}-${rows().length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...(name === "subject" ? { isActive: true } : {}), ...(name === "classSubjectRequirement" ? { term: null, departmentId: null } : {}), ...(name === "resultSubmission" ? { status: "DRAFT" } : {}), ...(name === "studentSubjectResult" ? { attendance: "PRESENT" } : {}), ...structuredClone(data) };
       if (name === "resultPeriod" && rows().some(item => item.sessionId === row.sessionId && item.term === row.term)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "classSubjectRequirement" && rows().some(item => item.classId === row.classId && item.sessionId === row.sessionId && item.subjectId === row.subjectId)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "teachingAssignment" && rows().some(item => item.staffProfileId === row.staffProfileId && item.classId === row.classId && item.subjectId === row.subjectId && item.sessionId === row.sessionId)) throw Object.assign(new Error(), { code: "P2002" });
@@ -588,6 +590,26 @@ test("Excel marksheet uses official identities, registered subject combinations,
   assert.equal((await confirmMarksheet(preview, workbook)).status, 409, "a replayed signed token cannot import the same workbook twice");
   assert.equal((await uploadMarksheet(workbook)).status, 409, "duplicate workbook hash is rejected");
   assert.ok(period.id);
+});
+
+test("marksheet falls back to configured curriculum when legacy enrollments have no per-student registration rows", async () => {
+  const math = await createSubject("Mathematics");
+  await requireSubjects([math.id]);
+  await createPeriod();
+  assert.equal(db.studentSubjectRegistration.length, 0);
+  const response = await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "admin");
+  assert.equal(response.status, 200);
+  const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  assert.deepEqual(marksheetColumnMap(workbook).map(column => column.subjectId), [math.id]);
+  assert.equal(workbook.getWorksheet("Marks Entry").getRow(5).getCell(4).value, null, "configured subject is available for score entry without writing a synthetic registration");
+  assert.equal(db.studentSubjectRegistration.length, 0);
+});
+
+test("marksheet remains unavailable when neither registrations nor applicable curriculum requirements exist", async () => {
+  await createPeriod();
+  const response = await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "admin");
+  assert.equal(response.status, 409);
+  assert.match((await json(response)).error, /No registered subjects/);
 });
 
 test("marksheet preview rejects changed identities, duplicate IDs, missing and out-of-range scores", async () => {
