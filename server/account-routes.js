@@ -26,7 +26,7 @@ export async function provisionStudentPortalAccount(tx, student, actorUserId, bc
 }
 
 function failure(res, error, label) {
-  if (error?.code === "ACCOUNT_EXISTS" || error?.code === "ACCOUNT_LINKED" || error?.code === "USERNAME_CONFLICT" || error?.code === "P2002") return res.status(409).json({ error: error.message || "Account conflicts with an existing record." });
+  if (error?.code === "ACCOUNT_EXISTS" || error?.code === "ACCOUNT_LINKED" || error?.code === "USERNAME_CONFLICT" || error?.code === "STUDENT_ARCHIVED" || error?.code === "P2002") return res.status(409).json({ error: error.message || "Account conflicts with an existing record." });
   if (error?.code === "P2025") return res.status(404).json({ error: "Profile or account was not found." });
   console.error(`${label}:`, error);
   return res.status(500).json({ error: "Unable to complete account request." });
@@ -98,6 +98,7 @@ export function registerAccountRoutes(app, prisma, auth, requirePermission, opti
       const result = await prisma.$transaction(async tx => {
         const student = await tx.student.findUnique({ where: { id: req.params.studentId } });
         if (!student) return null;
+        if (student.status === "INACTIVE") throw Object.assign(new Error("Inactive or archived student profiles cannot receive portal accounts."), { code: "STUDENT_ARCHIVED" });
         const result = await provisionStudentPortalAccount(tx, student, req.user.sub, bcrypt);
         return { ...result, studentId: student.studentId, name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ") };
       });
@@ -112,6 +113,7 @@ export function registerAccountRoutes(app, prisma, auth, requirePermission, opti
       const linked = await prisma.$transaction(async tx => {
         const [student, user] = await Promise.all([tx.student.findUnique({ where: { id: req.params.studentId } }), tx.user.findUnique({ where: { id: userId } })]);
         if (!student || !user) return null;
+        if (student.status === "INACTIVE") throw Object.assign(new Error("Inactive or archived student profiles cannot be linked to a portal account."), { code: "STUDENT_ARCHIVED" });
         if (student.userId) throw Object.assign(new Error("This student already has a portal account."), { code: "ACCOUNT_EXISTS" });
         if (user.role !== "STUDENT" || (user.username && user.username !== student.studentId)) throw Object.assign(new Error("The existing account must be a STUDENT account using this permanent Student ID."), { code: "USERNAME_CONFLICT" });
         const other = await tx.student.findUnique({ where: { userId }, select: { id: true } });
@@ -135,6 +137,7 @@ export function registerAccountRoutes(app, prisma, auth, requirePermission, opti
         const credentials = [], alreadyHadAccount = [];
         for (const enrollment of enrollments) {
           const student = enrollment.student;
+          if (student.status === "INACTIVE") { alreadyHadAccount.push(student.studentId); continue; }
           if (student.userId) { alreadyHadAccount.push(student.studentId); continue; }
           const created = await provisionStudentPortalAccount(tx, student, req.user.sub, bcrypt);
           if (created.credentials) credentials.push({ studentId: student.studentId, name: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), ...created.credentials });

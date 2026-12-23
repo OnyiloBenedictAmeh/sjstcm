@@ -159,8 +159,8 @@ test("department galleries enforce ownership, permission, upload validation, pub
   }
 });
 
-test("authorized gallery managers can upload to all six official departments even when a directory row was not seeded", async () => {
-  const names = ["Computer Department", "Motor Department", "Welding Department", "Electrical Department", "Building Department", "Fashion Design Department"];
+test("authorized gallery managers can upload to all eight official departments even when a directory row was not seeded", async () => {
+  const names = ["Building Department", "Computer Department", "Electrical Department", "Fashion Design Department", "Motor Department", "Plumbing Department", "Carpentry Department", "Welding Department"];
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
   for (const department of names) {
     const form = new FormData();

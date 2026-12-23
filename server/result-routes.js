@@ -4,6 +4,7 @@ import multer from "multer";
 import jwt from "jsonwebtoken";
 import { inflateRawSync } from "node:zlib";
 import { createHash } from "node:crypto";
+import { isTc1Class, mapExactSubjects, TC1_FIRST_TERM_SUBJECTS } from "./technical-curriculum.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const ATTENDANCE = new Set(["PRESENT", "ABSENT"]);
@@ -116,17 +117,18 @@ async function marksheetRoster(prisma, { classId, sessionId, term }) {
     prisma.classSubjectRequirement.findMany({ where: { classId, sessionId, OR: [{ term: null }, { term }] }, include: { subject: true } })
   ]);
   if (!classRow || !session || !period) return null;
-  const enrolledIds = new Set(enrollments.map(row => row.id));
+  const activeEnrollments = enrollments.filter(row => row.student?.status !== "INACTIVE");
+  const enrolledIds = new Set(activeEnrollments.map(row => row.id));
   const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId));
   const registrationKey = new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
-  const applicableRequirements = requirements.filter(requirement => enrollments.some(enrollment => {
+  const applicableRequirements = requirements.filter(requirement => activeEnrollments.some(enrollment => {
     const departmentId = enrollment.departmentAssignments?.find(assignment => assignment.term === term)?.departmentId || null;
     return requirement.departmentId == null || requirement.departmentId === departmentId;
   }));
   // Older classes have curriculum requirements but no persisted per-student registration rows.
   // Use only configured curriculum as a read-only compatibility source; never create registrations.
   if (validRegistrations.length === 0) {
-    for (const enrollment of enrollments) {
+    for (const enrollment of activeEnrollments) {
       const departmentId = enrollment.departmentAssignments?.find(assignment => assignment.term === term)?.departmentId || null;
       for (const requirement of requirements) {
         if (requirement.departmentId == null || requirement.departmentId === departmentId) registrationKey.add(`${enrollment.id}:${requirement.subjectId}`);
@@ -138,11 +140,11 @@ async function marksheetRoster(prisma, { classId, sessionId, term }) {
   const subjects = [...subjectById.values()].sort((a, b) => a.name.localeCompare(b.name));
   const departmentIds = [...new Set([
     ...validRegistrations.map(row => row.departmentId).filter(Boolean),
-    ...enrollments.flatMap(enrollment => enrollment.departmentAssignments?.filter(assignment => assignment.term === term).map(assignment => assignment.departmentId) || [])
+    ...activeEnrollments.flatMap(enrollment => enrollment.departmentAssignments?.filter(assignment => assignment.term === term).map(assignment => assignment.departmentId) || [])
   ])];
   const departments = departmentIds.length ? await prisma.department.findMany({ where: { id: { in: departmentIds } } }) : [];
   const departmentById = new Map(departments.map(row => [row.id, row.name]));
-  return { classRow, session, period, enrollments, subjects, departmentById, registrationKey, registrations: validRegistrations };
+  return { classRow, session, period, enrollments: activeEnrollments, subjects, departmentById, registrationKey, registrations: validRegistrations };
 }
 
 async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
@@ -352,8 +354,8 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
         if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: preview.periodId, classId: preview.classId } })) return { published: true };
         const registrations = await tx.studentSubjectRegistration.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, term: preview.term, status: "REGISTERED" } });
         const registrationKeys = new Set(registrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
-        const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true } });
-        if (enrollments.length !== preview.accepted.length || preview.accepted.some(row => row.scores.some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
+        const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true, student: { select: { status: true } } } });
+        if (enrollments.length !== preview.accepted.length || enrollments.some(row => row.student?.status === "INACTIVE") || preview.accepted.some(row => row.scores.some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
         const subjectIds = [...new Set(preview.accepted.flatMap(row => row.scores.map(score => score.subjectId)))];
         const assignments = await tx.teachingAssignment.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, subjectId: { in: subjectIds }, isPrimary: true } });
         if (subjectIds.some(subjectId => !assignments.some(row => row.subjectId === subjectId)) || (req.user.role !== "ADMIN" && subjectIds.some(subjectId => !preview.allowedSubjectIds.includes(subjectId)))) return { forbidden: true };
@@ -523,11 +525,12 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     if (!sessionId || !Array.isArray(subjectIds) || subjectIds.some(value => !idValue(value)) || new Set(subjectIds).size !== subjectIds.length) return bad(res, "Provide a session and a unique list of subject IDs.");
     try {
       const [classRow, session, subjects] = await Promise.all([
-        prisma.class.findUnique({ where: { id: req.params.classId }, select: { id: true } }),
+        prisma.class.findUnique({ where: { id: req.params.classId }, select: { id: true, name: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } }),
         prisma.subject.findMany({ where: { id: { in: subjectIds }, isActive: true }, select: { id: true } }),
       ]);
       if (!classRow || !session || subjects.length !== subjectIds.length) return bad(res, "Class, session, or subject was not found.", 404);
+      if (isTc1Class(classRow.name)) return bad(res, "TC1 curriculum is term-specific. Use the approved TC1 First Term curriculum action so other terms remain unchanged.", 409);
       const updated = await serializable(prisma, async tx => {
         const published = await tx.classResultPublication.findFirst({ where: { classId: req.params.classId, resultPeriod: { sessionId } } });
         const submissions = await tx.resultSubmission.findFirst({ where: { classId: req.params.classId, sessionId } });
@@ -539,6 +542,70 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (!updated) return bad(res, "Required subjects cannot change after result entry has started.", 409);
       return res.json(await prisma.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId }, include: { subject: true } }));
     } catch (error) { return fail(res, error, "RESULT REQUIREMENT UPDATE ERROR"); }
+  });
+
+  app.post("/api/admin/results/classes/:classId/curriculum/tc1-first-term", ...admin, async (req, res) => {
+    const sessionId = idValue(req.body?.sessionId);
+    if (!sessionId) return bad(res, "Choose an academic session.");
+    try {
+      const [classRow, session, catalogue] = await Promise.all([
+        prisma.class.findUnique({ where: { id: req.params.classId }, select: { id: true, name: true } }),
+        prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } }),
+        prisma.subject.findMany({ where: { isActive: true, name: { in: [...TC1_FIRST_TERM_SUBJECTS] } }, select: { id: true, name: true } })
+      ]);
+      if (!classRow || !session) return bad(res, "Class or session was not found.", 404);
+      if (!isTc1Class(classRow.name)) return bad(res, "This compulsory curriculum applies only to TC1.");
+      const { mapped, missing } = mapExactSubjects(catalogue);
+      if (missing.length) return res.status(409).json({ error: `Confirm or add these exact catalogue names before applying the curriculum; no equivalent was guessed: ${missing.join(", ")}.`, missingSubjects: missing });
+      const result = await serializable(prisma, async tx => {
+        const period = await tx.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term: "FIRST" } }, select: { id: true } });
+        if (period && (await tx.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: classRow.id } }) || await tx.resultSubmission.findFirst({ where: { resultPeriodId: period.id, classId: classRow.id } }))) return { locked: true };
+        const existing = await tx.classSubjectRequirement.findMany({ where: { classId: classRow.id, sessionId, OR: [{ term: null }, { term: "FIRST" }] }, select: { subjectId: true, departmentId: true } });
+        const existingCommon = new Set(existing.filter(row => row.departmentId == null).map(row => row.subjectId));
+        let created = 0;
+        for (const { subject } of mapped) {
+          if (existingCommon.has(subject.id)) continue;
+          await tx.classSubjectRequirement.create({ data: { classId: classRow.id, sessionId, term: "FIRST", subjectId: subject.id, scopeKey: "TC1_FIRST_COMPULSORY" } });
+          created++;
+        }
+        return { created, configured: mapped.length };
+      });
+      if (result.locked) return bad(res, "TC1 First Term requirements cannot change after result entry or publication has started.", 409);
+      return res.json({ classId: classRow.id, sessionId, term: "FIRST", configuredSubjects: result.configured, createdRequirements: result.created, requiredSubjects: TC1_FIRST_TERM_SUBJECTS });
+    } catch (error) { return fail(res, error, "TC1 FIRST TERM CURRICULUM APPLY ERROR"); }
+  });
+
+  app.post("/api/admin/results/classes/:classId/registrations/required", ...admin, async (req, res) => {
+    const sessionId = idValue(req.body?.sessionId), term = clean(req.body?.term).toUpperCase();
+    if (!sessionId || !TERMS.has(term)) return bad(res, "Choose a session and valid term.");
+    try {
+      const classRow = await prisma.class.findUnique({ where: { id: req.params.classId }, select: { id: true, name: true } });
+      if (!classRow) return bad(res, "Class was not found.", 404);
+      const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, select: { id: true } });
+      if (!period) return bad(res, "Create the result period before registering required subjects.", 409);
+      const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: classRow.id, sessionId, OR: [{ term: null }, { term }] }, select: { subjectId: true, scopeKey: true, departmentId: true } });
+      if (!requirements.length) return bad(res, "No required subjects are configured for this class and term.", 409);
+      const enrollments = await prisma.enrollment.findMany({ where: { classId: classRow.id, sessionId, status: "ENROLLED" }, select: { id: true, studentId: true, student: { select: { status: true } }, departmentAssignments: { where: { term }, select: { departmentId: true } } } });
+      const outcome = await serializable(prisma, async tx => {
+        let created = 0, existing = 0;
+        if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: classRow.id } })) return { published: true };
+        for (const enrollment of enrollments.filter(row => row.student?.status !== "INACTIVE")) {
+          const departmentId = enrollment.departmentAssignments[0]?.departmentId || null;
+          const applicable = requirements.filter(row => row.departmentId == null || row.departmentId === departmentId);
+          for (const requirement of applicable) {
+          const prior = await tx.studentSubjectRegistration.findUnique({ where: { enrollmentId_term_subjectId: { enrollmentId: enrollment.id, term, subjectId: requirement.subjectId } } });
+          if (prior) { existing++; continue; }
+          const registration = await tx.studentSubjectRegistration.create({ data: { enrollmentId: enrollment.id, studentId: enrollment.studentId, classId: classRow.id, sessionId, term, subjectId: requirement.subjectId, scopeKey: requirement.scopeKey, registeredByUserId: req.user.sub } });
+          await tx.studentSubjectRegistrationAudit.create({ data: { registrationId: registration.id, newStatus: "REGISTERED", actorUserId: req.user.sub, reason: "Required class curriculum registration" } });
+          created++;
+          }
+        }
+        return { created, existing };
+      });
+      if (outcome.published) return bad(res, "Published results cannot be changed by subject registration.", 409);
+      const departmentPendingStudents = isTc1Class(classRow.name) && term === "FIRST" ? enrollments.filter(enrollment => !enrollment.departmentAssignments[0]?.departmentId).length : 0;
+      return res.json({ ...outcome, students: enrollments.length, requiredSubjects: requirements.length, departmentPendingAllowed: isTc1Class(classRow.name) && term === "FIRST", departmentPendingStudents });
+    } catch (error) { return fail(res, error, "REQUIRED SUBJECT REGISTRATION ERROR"); }
   });
 
   app.post("/api/admin/results/assignments", ...admin, async (req, res) => {
@@ -697,11 +764,11 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (publication) return bad(res, "This class term has already been published.", 409);
       const [submission, enrollments] = await Promise.all([
         prisma.resultSubmission.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId, subjectId: assignment.subjectId } }),
-        prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] })
+        prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] })
       ]);
       const rows = submission ? await prisma.studentSubjectResult.findMany({ where: { submissionId: submission.id } }) : [];
       const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
-      return res.json({ assignment, period, submission, assessmentPolicy, roster: enrollments.map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
+      return res.json({ assignment, period, submission, assessmentPolicy, roster: enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE").map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
     } catch (error) { return fail(res, error, "TEACHER RESULT ROSTER ERROR"); }
   });
 
@@ -721,7 +788,8 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (validationError) return bad(res, validationError);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
       if (publication) return bad(res, "This class term has already been published.", 409);
-      const enrollments = await prisma.enrollment.findMany({ where: { id: { in: enrollmentIds }, classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true } });
+      const enrollments = await prisma.enrollment.findMany({ where: { id: { in: enrollmentIds }, classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true, student: { select: { status: true } } } });
+      if (enrollments.some(row => row.student?.status === "INACTIVE")) return bad(res, "Archived or inactive student profiles cannot receive new result changes.", 409);
       if (enrollments.length !== enrollmentIds.length) return bad(res, "Every result must belong to an enrolled student in this assigned class and session.", 403);
       const submission = await serializable(prisma, async tx => {
         if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } })) return { published: true };
@@ -852,7 +920,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         if (!period) return { missingPeriod: true };
         const existing = await tx.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: req.params.classId } });
         if (existing) return { existing };
-        const requirements = await tx.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId }, include: { exemptions: { where: { resultPeriodId: period.id } } } });
+        const requirements = await tx.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, include: { exemptions: { where: { resultPeriodId: period.id } } } });
         if (!requirements.length) return { unconfigured: true };
         const enrollments = await tx.enrollment.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true } });
         const missing = [];
@@ -887,7 +955,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       const [publication, enrollments, requirements, results] = await Promise.all([
         prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: req.params.classId } }),
         prisma.enrollment.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] }),
-        prisma.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId }, include: { subject: true } }),
+        prisma.classSubjectRequirement.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, include: { subject: true } }),
         prisma.studentSubjectResult.findMany({ where: { resultPeriodId: period.id, classId: req.params.classId }, include: { subject: true } })
       ]);
       return res.json({ period, classId: req.params.classId, published: Boolean(publication), requirements, students: enrollments.map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, results: results.filter(result => result.enrollmentId === enrollment.id) })) });

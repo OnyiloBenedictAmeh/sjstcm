@@ -51,6 +51,9 @@ async function main() {
     "JSS 1",
     "JSS 2",
     "JSS 3",
+    "TC1",
+    "TC2",
+    "TC3",
     "SS 1",
     "SS 2",
     "SS 3"

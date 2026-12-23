@@ -139,80 +139,75 @@ function setHTML(selector, html) {
 // ============================================================
 
 async function api(url, options = {}) {
-
+  const method = String(options.method || "GET").toUpperCase();
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
   const config = {
     credentials: "include",
     ...options,
-
     headers: {
-      ...(options.body instanceof FormData
-        ? {}
-        : {
-            "Content-Type":
-              "application/json"
-          }),
-
+      ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
       ...(options.headers || {})
     }
   };
 
-
-  const response =
-    await fetch(url, config);
-
-
-  let data = {};
-
-
+  let response;
   try {
-
-    data = await response.json();
-
-  } catch {
-
-    data = {};
-
+    response = await fetch(url, config);
+  } catch (cause) {
+    const error = new Error(mutating
+      ? `The ${method} request lost its connection before the server response. The operation outcome is uncertain; check records before retrying.`
+      : cause.message || "Network request failed.");
+    error.outcome = mutating ? "unknown" : "failed";
+    error.cause = cause;
+    throw error;
   }
 
+  let data = {};
+  let parseError = null;
+  try {
+    const text = await response.text();
+    if (text) data = JSON.parse(text);
+  } catch (error) { parseError = error; }
 
   if (response.status === 401) {
     const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     window.location.href = `/admin/login.html?returnTo=${encodeURIComponent(returnTo)}&notice=session-expired`;
-
-    throw new Error(
-      "Authentication required"
-    );
+    throw new Error("Authentication required");
   }
-
-
   if (response.status === 403) {
-
     if (data.code === "PASSWORD_CHANGE_REQUIRED") {
       window.location.replace("/account/change-password.html");
       throw new Error("Change your temporary password to continue.");
     }
-
     showLockedDoor();
-
-    throw new Error(
-      "You do not have permission to perform this action."
-    );
+    throw new Error("You do not have permission to perform this action.");
   }
-
-
   if (!response.ok) {
-
-    throw new Error(
-      data.error ||
-      data.message ||
-      `Request failed (${response.status})`
-    );
+    const error = new Error(data.error || data.message || `Request failed (${response.status})`);
+    error.data = data;
+    error.outcome = mutating && response.status >= 500 ? "unknown" : "failed";
+    if (error.outcome === "unknown") error.message += " The server may have completed the operation; check records before retrying.";
+    throw error;
   }
-
-
+  if (parseError) {
+    const error = new Error(mutating
+      ? "The server returned success, but its response could not be read. The operation may have completed; check records before retrying."
+      : "The server response could not be read.");
+    error.outcome = mutating ? "unknown" : "failed";
+    throw error;
+  }
   return data;
 }
 
+let studentCreateAttempt = null;
+function getStudentCreateAttempt() {
+  if (!studentCreateAttempt) {
+    let storage = null;
+    try { storage = localStorage; } catch {}
+    studentCreateAttempt = window.StudentCreateAttempt.create({ storage, actorId: currentUser?.id, createKey: () => crypto.randomUUID() });
+  }
+  return studentCreateAttempt;
+}
 
 const permittedAreaDefinitions = [
   { keys: ["GALLERY_MANAGE"], title: "Department Activities & Gallery", icon: "📸", section: "department-activities" },
@@ -911,6 +906,7 @@ async function loadStudents(query = "", page = studentPage) {
         const fullName =
           studentFullName(student);
         const portalAccount = student.user;
+        const canManageStudents = currentUser?.role === "ADMIN" || alumniCan("STUDENTS_MANAGE");
         const canManageAccounts = currentUser?.role === "ADMIN" || alumniCan("STUDENTS_MANAGE");
         const accountActions = !canManageAccounts ? "" : !portalAccount
           ? `<button type="button" class="table-action" data-student-account-action="create" data-student-id="${escapeHTML(student.id)}">Create account</button>`
@@ -993,14 +989,12 @@ async function loadStudents(query = "", page = studentPage) {
               <button
                 type="button"
                 class="table-action"
-                data-student-id="${escapeHTML(
-                  student.id
-                )}"
-                data-action="edit-student"
+                data-student-id="${escapeHTML(student.id)}"
+                data-action="view-edit-student"
+                aria-label="${canManageStudents ? "View or edit" : "View"} ${escapeHTML(fullName)} profile"
               >
-                Edit
+                ${canManageStudents ? "View/Edit Student" : "View Student"}
               </button>
-              <button type="button" class="table-action" data-student-id="${escapeHTML(student.id)}" data-action="view-student">Profile</button>
 
             </td>
 
@@ -1011,29 +1005,7 @@ async function loadStudents(query = "", page = studentPage) {
       }).join("");
 
 
-    $$("[data-action='edit-student']")
-      .forEach(button => {
-
-        button.addEventListener(
-          "click",
-          () => {
-
-            const student =
-              students.find(
-                item =>
-                  item.id ===
-                  button.dataset.studentId
-              );
-
-
-            api(`/api/admin/students/${encodeURIComponent(button.dataset.studentId)}`).then(openStudentEditor).catch(error => showToast(error.message, "error"));
-
-          }
-        );
-
-      });
-
-    $$("[data-action='view-student']").forEach(button => button.addEventListener("click", () => openAdminStudentProfile(button.dataset.studentId)));
+    table.querySelectorAll("[data-action='view-edit-student']").forEach(button => button.addEventListener("click", () => openAdminStudentProfile(button.dataset.studentId)));
     table.querySelectorAll("[data-student-account-action]").forEach(button => button.addEventListener("click", async () => {
       button.disabled = true;
       try { await changePortalAccount("student", button.dataset.studentId, button.dataset.studentAccountAction); showToast("Student portal account updated."); await loadStudents(query, studentPage); }
@@ -1281,6 +1253,7 @@ $("#add-student-form")
 
       const form =
         event.currentTarget;
+      if (form.dataset.submitting === "true") return;
       const addAnother = event.submitter?.value === "addAnother";
       const retainedClassId = form.elements.classId?.value || "";
       const retainedSessionId = form.elements.sessionId?.value || "";
@@ -1300,7 +1273,12 @@ $("#add-student-form")
       }
 
 
+      let operationSucceeded = false;
+
       try {
+
+        form.dataset.submitting = "true";
+        form.querySelectorAll('[type="submit"]').forEach(button => { button.disabled = true; });
 
         setMessage(
           "#add-student-status",
@@ -1308,55 +1286,24 @@ $("#add-student-form")
         );
 
 
-        const response =
-          await fetch(
-            "/api/admin/students",
-            {
-              method: "POST",
-              credentials: "include",
-              body: formData
-            }
-          );
-
-
-        let result = {};
-
-
-        try {
-
-          result =
-            await response.json();
-
-        } catch {
-
-          result = {};
-
+        const requestKey = getStudentCreateAttempt().begin();
+        const query = new URLSearchParams({ firstName: String(formData.get("firstName") || ""), middleName: String(formData.get("middleName") || ""), lastName: String(formData.get("lastName") || "") });
+        const duplicateCheck = await api(`/api/admin/students/possible-duplicates?${query}`);
+        if (duplicateCheck.matches?.length) {
+          const detail = duplicateCheck.matches.map(match => {
+            const admissions = match.admissions?.length ? match.admissions.map(row => `${row.className} · ${row.sessionName} (${row.status})`).join("; ") : "No enrollment recorded";
+            const dob = match.dateOfBirth ? ` · Date of birth: ${formatDate(match.dateOfBirth)}` : "";
+            return `${match.studentId} · ${match.fullName}${dob} · ${admissions}`;
+          }).join("\n");
+          const approved = window.confirm(`POSSIBLE DUPLICATE STUDENT\n\nAn existing profile has the same first, middle and last name (case and spacing ignored), across all classes and sessions:\n\n${detail}\n\nOnly proceed if this is a genuinely separate student. Continue to provide the required Admin reason?`);
+          if (!approved) throw new Error("Student creation cancelled after possible-duplicate review.");
+          const reason = window.prompt("Record why this is a separate student despite the exact name match (4–1000 characters):", "");
+          if (!reason || reason.trim().length < 4 || reason.trim().length > 1000) throw new Error("A separate-student reason of 4–1000 characters is required.");
+          formData.set("duplicateOverrideReason", reason.trim());
         }
-
-
-        if (response.status === 401) {
-
-          window.location.href =
-            "admin/login.html";
-
-          return;
-        }
-
-        if (response.status === 403) {
-          showLockedDoor();
-          throw new Error("You do not have access to this area.");
-        }
-
-
-        if (!response.ok) {
-
-          throw new Error(
-            result.error ||
-            "Unable to create student."
-          );
-
-        }
-
+        const result = await api("/api/admin/students", { method: "POST", headers: { "Idempotency-Key": requestKey }, body: formData });
+        operationSucceeded = true;
+        getStudentCreateAttempt().complete();
         if (result.initialCredentials) showAccountCredentials("New student portal credentials", [{ name: `${result.firstName || ""} ${result.lastName || ""}`.trim() || "Student", ...result.initialCredentials }]);
 
 
@@ -1414,12 +1361,20 @@ $("#add-student-form")
 
 
       } catch (error) {
-
+        if (operationSucceeded) {
+          setMessage("#add-student-status", "Student was created successfully, but the dashboard refresh failed. Do not submit again; refresh the student list.", "success");
+          showToast("Student was created. The dashboard needs refreshing.", "success");
+          return;
+        }
         setMessage(
           "#add-student-status",
           error.message,
           "error"
         );
+
+      } finally {
+        delete form.dataset.submitting;
+        form.querySelectorAll('[type="submit"]').forEach(button => { button.disabled = false; });
 
       }
 
@@ -1576,6 +1531,9 @@ function openStudentEditor(student) {
     "#student-last-name":
       student.lastName || "",
 
+    "#student-date-of-birth":
+      student.dateOfBirth ? new Date(student.dateOfBirth).toISOString().slice(0, 10) : "",
+
     "#student-email":
       student.email || "",
 
@@ -1588,13 +1546,31 @@ function openStudentEditor(student) {
     "#student-address":
       student.address || "",
 
+    "#student-guardian-name":
+      student.guardianName || "",
+
+    "#student-guardian-relationship":
+      student.guardianRelationship || "",
+
+    "#student-guardian-phone":
+      student.guardianPhone || "",
+
+    "#student-guardian-email":
+      student.guardianEmail || "",
+
+    "#student-guardian-address":
+      student.guardianAddress || "",
+
     "#student-status":
       student.status || "ACTIVE",
 
-    "#student-photo-url":
-      student.photoUrl || ""
-
   };
+
+  const dateField = $("#student-date-of-birth");
+  if (dateField) {
+    const today = new Date();
+    dateField.max = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  }
 
 
   Object.entries(fields)
@@ -1610,6 +1586,14 @@ function openStudentEditor(student) {
 
     });
 
+  modal.dataset.originalPhotoUrl = student.photoUrl || "";
+  const photoInput = $("#student-edit-photo");
+  if (photoInput) photoInput.value = "";
+  const photoPreview = $("#student-edit-photo-preview");
+  if (photoPreview) photoPreview.innerHTML = student.photoUrl
+    ? `<img src="${escapeHTML(student.photoUrl)}" alt="Current student photograph"><small>Current photograph</small>`
+    : "<small>No photograph uploaded</small>";
+
 
   modal.classList.remove("hidden");
 
@@ -1619,6 +1603,25 @@ function openStudentEditor(student) {
     student.id;
 }
 
+function validateStudentEditor(form) {
+  const firstName = $("#student-first-name");
+  const lastName = $("#student-last-name");
+  const dateOfBirth = $("#student-date-of-birth");
+  for (const field of [firstName, lastName, dateOfBirth]) field?.setCustomValidity("");
+
+  if (!firstName?.value.trim()) firstName?.setCustomValidity("Enter the student's first name.");
+  if (!lastName?.value.trim()) lastName?.setCustomValidity("Enter the student's last name.");
+  if (dateOfBirth?.value && dateOfBirth.value > dateOfBirth.max) {
+    dateOfBirth.setCustomValidity("Date of birth cannot be in the future.");
+  }
+
+  return form.reportValidity();
+}
+
+$("#student-first-name")?.addEventListener("input", event => event.currentTarget.setCustomValidity(""));
+$("#student-last-name")?.addEventListener("input", event => event.currentTarget.setCustomValidity(""));
+$("#student-date-of-birth")?.addEventListener("input", event => event.currentTarget.setCustomValidity(""));
+
 
 function closeStudentEditor() {
 
@@ -1627,10 +1630,34 @@ function closeStudentEditor() {
 
   if (!modal) return;
 
+  if (modal.dataset.photoPreviewUrl) URL.revokeObjectURL(modal.dataset.photoPreviewUrl);
+  delete modal.dataset.photoPreviewUrl;
+  const photoInput = $("#student-edit-photo");
+  if (photoInput) photoInput.value = "";
+
   modal.classList.add("hidden");
 
   modal.hidden = true;
 }
+
+$("#student-edit-photo")?.addEventListener("change", event => {
+  const modal = $("#student-modal");
+  const preview = $("#student-edit-photo-preview");
+  const file = event.currentTarget.files?.[0];
+  if (!modal || !preview) return;
+  if (modal.dataset.photoPreviewUrl) URL.revokeObjectURL(modal.dataset.photoPreviewUrl);
+  delete modal.dataset.photoPreviewUrl;
+  if (file) {
+    const previewUrl = URL.createObjectURL(file);
+    modal.dataset.photoPreviewUrl = previewUrl;
+    preview.innerHTML = `<img src="${escapeHTML(previewUrl)}" alt="Selected student photograph"><small>${escapeHTML(file.name)}</small>`;
+  } else {
+    const original = modal.dataset.originalPhotoUrl;
+    preview.innerHTML = original
+      ? `<img src="${escapeHTML(original)}" alt="Current student photograph"><small>Current photograph</small>`
+      : "<small>No photograph uploaded</small>";
+  }
+});
 
 
 $("#close-student-modal")
@@ -1662,6 +1689,8 @@ $("#student-form")
       const form =
         event.currentTarget;
 
+      if (form.dataset.submitting === "true") return;
+
 
       const id =
         $("#student-id")?.value ||
@@ -1677,6 +1706,8 @@ $("#student-form")
 
         return;
       }
+
+      if (!validateStudentEditor(form)) return;
 
 
       const data = {
@@ -1695,6 +1726,10 @@ $("#student-form")
           $("#student-last-name")
             ?.value
             ?.trim(),
+
+        dateOfBirth:
+          $("#student-date-of-birth")
+            ?.value || null,
 
         email:
           $("#student-email")
@@ -1716,21 +1751,48 @@ $("#student-form")
             ?.value
             ?.trim() || null,
 
+        guardianName:
+          $("#student-guardian-name")
+            ?.value
+            ?.trim() || null,
+
+        guardianRelationship:
+          $("#student-guardian-relationship")
+            ?.value
+            ?.trim() || null,
+
+        guardianPhone:
+          $("#student-guardian-phone")
+            ?.value
+            ?.trim() || null,
+
+        guardianEmail:
+          $("#student-guardian-email")
+            ?.value
+            ?.trim() || null,
+
+        guardianAddress:
+          $("#student-guardian-address")
+            ?.value
+            ?.trim() || null,
+
         status:
           $("#student-status")
             ?.value
             ?.trim()
             .toUpperCase(),
 
-        photoUrl:
-          $("#student-photo-url")
-            ?.value
-            ?.trim() || null
-
       };
+      const photoFile = $("#student-edit-photo")?.files?.[0] || null;
 
+
+      let studentSaved = false;
 
       try {
+
+        form.dataset.submitting = "true";
+        const submitButton = form.querySelector('[type="submit"]');
+        if (submitButton) submitButton.disabled = true;
 
         setMessage(
           "#student-form-status",
@@ -1746,6 +1808,19 @@ $("#student-form")
               JSON.stringify(data)
           }
         );
+
+        studentSaved = true;
+
+        if (photoFile) {
+          const photoData = new FormData();
+          photoData.set("photo", photoFile);
+          try {
+            await api(`/api/admin/students/${encodeURIComponent(id)}/photo`, { method: "POST", body: photoData });
+          } catch (error) {
+            setMessage("#student-form-status", `Student details were saved, but the photograph was not updated: ${error.message}`, "error");
+            return;
+          }
+        }
 
 
         setMessage(
@@ -1779,12 +1854,21 @@ $("#student-form")
 
 
       } catch (error) {
-
+        if (studentSaved) {
+          setMessage("#student-form-status", "Student details were saved, but the dashboard refresh failed. Do not submit the details again; refresh the student list.", "success");
+          showToast("Student details were saved. The dashboard needs refreshing.", "success");
+          return;
+        }
         setMessage(
           "#student-form-status",
           error.message,
           "error"
         );
+
+      } finally {
+        delete form.dataset.submitting;
+        const submitButton = form.querySelector('[type="submit"]');
+        if (submitButton) submitButton.disabled = false;
 
       }
 
@@ -1855,17 +1939,65 @@ $("#session-form")?.addEventListener("submit", async event => {
 });
 
 $("#student-profile-admin-modal")?.addEventListener("click", event => { if (event.target.id === "student-profile-admin-modal" || event.target.id === "close-student-profile-admin") $("#student-profile-admin-modal").classList.add("hidden"); });
+$("#edit-student-from-profile")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const id = button.dataset.studentId;
+  if (!id || button.disabled) return;
+  button.disabled = true;
+  try {
+    const student = await api(`/api/admin/students/${encodeURIComponent(id)}`);
+    $("#student-profile-admin-modal")?.classList.add("hidden");
+    openStudentEditor(student);
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 async function openAdminStudentProfile(id) {
   const modal = $("#student-profile-admin-modal"), content = $("#student-profile-admin-content"); if (!modal || !content) return;
+  const editButton = $("#edit-student-from-profile");
+  if (editButton) {
+    editButton.hidden = !alumniCan("STUDENTS_MANAGE");
+    editButton.dataset.studentId = id;
+  }
   modal.classList.remove("hidden"); content.innerHTML = '<p class="loading-state">Loading student record…</p>';
   try {
     const student = await api(`/api/admin/students/${encodeURIComponent(id)}`); setElementText("#student-profile-admin-title", `${studentFullName(student)} · ${student.studentId}`);
     const opts = window.adminClasses || []; const sessions = window.adminSessions || [];
     const enrollment = student.currentEnrollment;
     content.innerHTML = `<div class="student-profile-summary">${student.photoUrl ? `<img src="${escapeHTML(student.photoUrl)}" alt="Student photograph">` : ""}<div><p><strong>Status:</strong> ${escapeHTML(student.status)}</p><p><strong>Email:</strong> ${escapeHTML(student.email || "—")}</p><p><strong>Phone:</strong> ${escapeHTML(student.phone || "—")}</p><p><strong>Portal account:</strong> ${student.hasPortalAccount ? "Linked" : "Not linked"}</p><p><strong>Current enrollment:</strong> ${enrollment ? `${escapeHTML(enrollment.class.name)} · ${escapeHTML(enrollment.session.name)}` : "None"}</p></div></div><h3>Enrollment history</h3>${student.enrollments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Class</th><th>Status</th><th></th></tr></thead><tbody>${student.enrollments.map(e => `<tr><td>${escapeHTML(e.session.name)}</td><td>${escapeHTML(e.class.name)}</td><td>${escapeHTML(e.status)}${e.session.isCurrent && e.status === "ENROLLED" ? " · Current" : ""}</td><td>${alumniCan("STUDENTS_MANAGE") ? `<select data-enrollment-status="${escapeHTML(e.id)}">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(s => `<option ${s === e.status ? "selected" : ""}>${s}</option>`).join("")}</select><button class="button secondary" data-save-enrollment="${escapeHTML(e.id)}">Save</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No enrollment history.</p>'}${alumniCan("STUDENTS_MANAGE") ? `<h3>Add enrollment</h3><form id="admin-enrollment-form" class="form-grid"><label>Class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Session<select name="sessionId" required><option value="">Select session</option>${sessions.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Status<select name="status">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(x => `<option>${x}</option>`).join("")}</select></label><button class="button" type="submit">Add enrollment</button></form>${enrollment ? `<h3>Record transfer</h3><form id="admin-transfer-form" class="form-grid"><input type="hidden" name="enrollmentId" value="${escapeHTML(enrollment.id)}"><label>New class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>New session<select name="sessionId" required><option value="">Select session</option>${sessions.filter(x => x.id !== enrollment.sessionId).map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><button class="button secondary" type="submit">Record transfer</button></form>` : ""}` : ""}${student.academicRecords ? `<h3>Academic records</h3>${student.academicRecords.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th></tr></thead><tbody>${student.academicRecords.map(r => `<tr><td>${escapeHTML(r.session.name)}</td><td>${escapeHTML(r.subject)}</td><td>${escapeHTML(r.caScore ?? "—")}</td><td>${escapeHTML(r.examScore ?? "—")}</td><td>${escapeHTML(r.totalScore ?? "—")}</td><td>${escapeHTML(r.grade ?? "—")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No academic records.</p>'} ` : ""}<p id="profile-operation-status" class="form-status" role="status"></p>`;
-    $("#admin-enrollment-form")?.addEventListener("submit", async ev => { ev.preventDefault(); try { await api(`/api/admin/students/${encodeURIComponent(id)}/enrollments`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(ev.currentTarget))) }); showToast("Enrollment added."); await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } catch (error) { setMessage("#profile-operation-status", error.message, "error"); } });
-    $("#admin-transfer-form")?.addEventListener("submit", async ev => { ev.preventDefault(); try { await api(`/api/admin/students/${encodeURIComponent(id)}/enrollments/transfer`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(ev.currentTarget))) }); showToast("Transfer recorded."); await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } catch (error) { setMessage("#profile-operation-status", error.message, "error"); } });
-    content.querySelectorAll("[data-save-enrollment]").forEach(button => button.addEventListener("click", async () => { const enrollmentId = button.dataset.saveEnrollment; const status = content.querySelector(`[data-enrollment-status="${CSS.escape(enrollmentId)}"]`).value; try { await api(`/api/admin/students/${encodeURIComponent(id)}/enrollments/${encodeURIComponent(enrollmentId)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }); showToast("Enrollment status updated."); await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } catch (error) { showToast(error.message, "error"); } }));
+    if (student.status === "INACTIVE") content.querySelectorAll("#admin-enrollment-form,#admin-transfer-form,[data-save-enrollment]").forEach(node => node.remove());
+    if (student.archiveWorkflowReady && currentUser?.role === "ADMIN" && alumniCan("STUDENTS_MANAGE")) {
+      const archiveBox = document.createElement("section"); archiveBox.className = "panel"; archiveBox.setAttribute("aria-label", "Duplicate profile archive");
+      archiveBox.innerHTML = student.archive && !student.archive.restoredAt ? `<p><strong>Archived duplicate profile.</strong> Existing academic, enrollment, payment and account history remains linked.</p><button class="button secondary" type="button" data-restore-student-archive>Restore profile</button>` : `<p>Archive this profile only after confirming that it is a duplicate of the canonical profile. All existing linked records will remain attached.</p><button class="button secondary" type="button" data-archive-student-profile>Archive duplicate profile</button>`;
+      const archiveAudit = document.createElement("div"); archiveAudit.className = "student-archive-audit"; archiveAudit.setAttribute("aria-label", "Duplicate archive audit history"); archiveBox.append(archiveAudit);
+      try { const entries = await api(`/api/admin/students/${encodeURIComponent(id)}/archive/audit`); archiveAudit.innerHTML = entries.length ? `<h4>Archive audit history</h4>${entries.map(entry => `<p><strong>${escapeHTML(entry.action)}</strong> · ${escapeHTML(formatDate(entry.createdAt))} · Admin ${escapeHTML(entry.actorUserId)} · ${escapeHTML(entry.reason)}<br>Before: ${escapeHTML(JSON.stringify(entry.before))}<br>After: ${escapeHTML(JSON.stringify(entry.after))}</p>`).join("")}` : ""; } catch (error) { archiveAudit.textContent = error.message; }
+      content.prepend(archiveBox);
+      archiveBox.querySelector("[data-archive-student-profile]")?.addEventListener("click", async buttonEvent => {
+        const canonicalPermanentId = window.prompt("Enter the canonical student's permanent ID:", "SJSTCM/0071"); if (!canonicalPermanentId) return;
+        const reason = window.prompt("Reason for archiving this duplicate profile:", "School confirmed this profile is a duplicate of the canonical student record."); if (!reason || reason.trim().length < 4) return;
+        if (!window.confirm(`Archive ${student.studentId} as a duplicate of ${canonicalPermanentId}? Existing records will stay linked and no scores will be moved.`)) return;
+        await window.AdminAction.run({ lockElement: buttonEvent.currentTarget, statusElement: $("#profile-operation-status"), actionName: "duplicate student archival", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/archive`, { method: "POST", body: JSON.stringify({ canonicalPermanentId: canonicalPermanentId.trim(), reason: reason.trim(), confirm: true }) }), successMessage: "Duplicate profile archived; history preserved.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+      });
+      archiveBox.querySelector("[data-restore-student-archive]")?.addEventListener("click", async buttonEvent => {
+        const reason = window.prompt("Reason for reversing the archive:", "Archive reversal reviewed by Admin."); if (!reason || reason.trim().length < 4 || !window.confirm(`Restore ${student.studentId} and reactivate its profile state?`)) return;
+        await window.AdminAction.run({ lockElement: buttonEvent.currentTarget, statusElement: $("#profile-operation-status"), actionName: "duplicate student archive reversal", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/archive/restore`, { method: "POST", body: JSON.stringify({ reason: reason.trim(), confirm: true }) }), successMessage: "Student profile restored.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+      });
+    }
+    $("#admin-enrollment-form")?.addEventListener("submit", async ev => {
+      ev.preventDefault(); const form = ev.currentTarget;
+      await window.AdminAction.run({ lockElement: form, statusElement: $("#profile-operation-status"), actionName: "student enrollment", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/enrollments`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Enrollment added.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+    });
+    $("#admin-transfer-form")?.addEventListener("submit", async ev => {
+      ev.preventDefault(); const form = ev.currentTarget;
+      await window.AdminAction.run({ lockElement: form, statusElement: $("#profile-operation-status"), actionName: "student class transfer", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/enrollments/transfer`, { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Transfer recorded.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+    });
+    content.querySelectorAll("[data-save-enrollment]").forEach(button => button.addEventListener("click", async () => {
+      const enrollmentId = button.dataset.saveEnrollment;
+      const status = content.querySelector(`[data-enrollment-status="${CSS.escape(enrollmentId)}"]`).value;
+      await window.AdminAction.run({ lockElement: button, actionName: "enrollment status update", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/enrollments/${encodeURIComponent(enrollmentId)}/status`, { method: "PATCH", body: JSON.stringify({ status }) }), successMessage: "Enrollment status updated.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+    }));
   } catch (error) { content.innerHTML = `<div class="error-state">${escapeHTML(error.message)} <button class="button secondary" data-profile-retry="${escapeHTML(id)}">Retry</button></div>`; content.querySelector("[data-profile-retry]")?.addEventListener("click", () => openAdminStudentProfile(id)); }
 }
 
@@ -4350,11 +4482,11 @@ async function saveManagedContent(type, form) {
   }
   const endpoint = contentEndpoints[type] + (id ? `/${encodeURIComponent(id)}` : "");
   setMessage(`#${form.id}-status`, id ? "Saving changes..." : "Creating... ");
-  await api(endpoint, { method: id ? "PUT" : "POST", body });
+  const saved = await api(endpoint, { method: id ? "PUT" : "POST", body });
   form.reset(); form.dataset.contentId = "";
   const panel = form.closest(".panel"); panel?.classList.add("hidden");
-  await loadManagedContent(type);
   showToast(`${contentLabels[type]} ${id ? "updated" : "created"}.`);
+  return saved;
 }
 
 async function editManagedContent(type, id) {
@@ -4384,8 +4516,7 @@ function initializeContentManagement() {
     const form = document.getElementById(contentForms[type]);
     if (form) form.addEventListener("submit", async event => {
       event.preventDefault(); event.stopImmediatePropagation();
-      try { await saveManagedContent(type, form); setMessage(`#${form.id}-status`, `${contentLabels[type]} saved successfully.`, "success"); }
-      catch (error) { setMessage(`#${form.id}-status`, error.message || `Unable to save ${type}.`, "error"); showToast(error.message || `Unable to save ${type}.`, "error"); }
+      await window.AdminAction.run({ lockElement: form, statusElement: document.getElementById(form.id + "-status"), actionName: "content save", operation: () => saveManagedContent(type, form), successMessage: "Content saved successfully.", refresh: () => loadManagedContent(type) });
     }, true);
     const list = document.getElementById(contentListIds[type]);
     list?.addEventListener("click", async event => {
@@ -4450,32 +4581,7 @@ $("#department-form")
     const form = event.currentTarget;
     const data = Object.fromEntries(new FormData(form));
 
-    try {
-      setMessage(
-        "#department-form-status",
-        "Saving department..."
-      );
-
-      await api("/api/admin/departments", {
-        method: "POST",
-        body: JSON.stringify(data)
-      });
-
-      form.reset();
-      setMessage(
-        "#department-form-status",
-        "Department saved and published.",
-        "success"
-      );
-      showToast("Department added to the public directory.");
-      await loadDepartments();
-    } catch (error) {
-      setMessage(
-        "#department-form-status",
-        error.message,
-        "error"
-      );
-    }
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#department-form-status"), actionName: "department creation", operation: () => api("/api/admin/departments", { method: "POST", body: JSON.stringify(data) }), successMessage: "Department saved and published.", onSuccess: () => { form.reset(); showToast("Department added to the public directory."); }, refresh: loadDepartments });
   });
 
 
@@ -4670,6 +4776,7 @@ $("#event-form")
         delete data.imageUrl;
 
 
+      let operationSucceeded = false;
       try {
 
         setMessage(
@@ -4686,6 +4793,7 @@ $("#event-form")
               JSON.stringify(data)
           }
         );
+        operationSucceeded = true;
 
 
         setMessage(
@@ -4707,7 +4815,10 @@ $("#event-form")
 
 
       } catch (error) {
-
+        if (operationSucceeded) {
+          setMessage("#event-form-status", "Event was created, but dashboard refresh failed. Do not create it again; refresh the dashboard.", "success");
+          return;
+        }
         setMessage(
           "#event-form-status",
           error.message,
@@ -5910,10 +6021,31 @@ function initializeResultUI() {
   for (const selector of ['#result-assignment-form [name="subjectId"]']) setSelectOptions(selector, resultState.subjects, x => x.name);
   $("#result-requirements-form [name=sessionId]")?.addEventListener("change", () => loadResultRequirements($("#result-requirements-form [name=classId]").value).catch(e => showToast(e.message, "error")));
   $("#result-requirements-form [name=classId]")?.addEventListener("change", e => loadResultRequirements(e.target.value).catch(error => showToast(error.message, "error")));
-  $("#result-period-form")?.addEventListener("submit", async event => { event.preventDefault(); try { await api("/api/admin/results/periods", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) }); setMessage("#result-period-status", "Result period created.", "success"); await loadResultPeriods(); } catch (error) { setMessage("#result-period-status", error.message, "error"); } });
-  $("#result-subject-form")?.addEventListener("submit", async event => { event.preventDefault(); try { const form = event.currentTarget; await api("/api/admin/results/subjects", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }); form.reset(); resultState.subjects = []; await loadResultRequirements($("#result-requirements-form [name=classId]")?.value); setMessage("#result-subject-status", "Subject added.", "success"); } catch (error) { setMessage("#result-subject-status", error.message, "error"); } });
-  $("#result-requirements-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; try { const subjectIds = [...form.querySelectorAll('[name="subjectId"]:checked')].map(x => x.value); await api(`/api/admin/results/classes/${encodeURIComponent(form.elements.classId.value)}/subjects`, { method: "PUT", body: JSON.stringify({ sessionId: form.elements.sessionId.value, subjectIds }) }); setMessage("#result-requirements-status", "Class requirements saved.", "success"); } catch (error) { setMessage("#result-requirements-status", error.message, "error"); } });
-  $("#result-assignment-form")?.addEventListener("submit", async event => { event.preventDefault(); try { await api("/api/admin/results/assignments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) }); setMessage("#result-assignment-status", "Teaching assignment created. The first assignment for a class, subject and session becomes primary.", "success"); await loadResultAssignments(); } catch (error) { setMessage("#result-assignment-status", error.message, "error"); } });
+  $("#result-period-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget;
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#result-period-status"), actionName: "result period creation", operation: () => api("/api/admin/results/periods", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Result period created.", refresh: loadResultPeriods });
+  });
+  $("#result-subject-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget;
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#result-subject-status"), actionName: "subject creation", operation: () => api("/api/admin/results/subjects", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Subject added.", onSuccess: () => { form.reset(); resultState.subjects = []; }, refresh: () => loadResultRequirements($("#result-requirements-form [name=classId]")?.value) });
+  });
+  $("#result-requirements-form")?.addEventListener("submit", async event => {
+    event.preventDefault(); const form = event.currentTarget;
+    const subjectIds = [...form.querySelectorAll('[name="subjectId"]:checked')].map(item => item.value);
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#result-requirements-status"), actionName: "class subject requirements update", operation: () => api("/api/admin/results/classes/" + encodeURIComponent(form.elements.classId.value) + "/subjects", { method: "PUT", body: JSON.stringify({ sessionId: form.elements.sessionId.value, subjectIds }) }), successMessage: "Class requirements saved." });
+  });
+  $("#apply-tc1-first-term-curriculum")?.addEventListener("click", async event => {
+    const form = $("#result-requirements-form"), classId = form?.elements.classId.value, sessionId = form?.elements.sessionId.value;
+    if (!classId || !sessionId) return setMessage("#result-requirements-status", "Choose a class and session.", "error");
+    await window.AdminAction.run({ lockElement: event.currentTarget, statusElement: $("#result-requirements-status"), actionName: "TC1 curriculum application", operation: () => api("/api/admin/results/classes/" + encodeURIComponent(classId) + "/curriculum/tc1-first-term", { method: "POST", body: JSON.stringify({ sessionId }) }), successMessage: "TC1 First Term requirements saved.", refresh: () => loadResultRequirements(classId) });
+  });
+  $("#register-required-subjects")?.addEventListener("click", async event => {
+    const form = $("#result-requirements-form"), classId = form?.elements.classId.value, sessionId = form?.elements.sessionId.value;
+    if (!classId || !sessionId) return setMessage("#required-registration-status", "Choose a class and session.", "error");
+    await window.AdminAction.run({ lockElement: event.currentTarget, statusElement: $("#required-registration-status"), actionName: "required-subject registration", operation: () => api("/api/admin/results/classes/" + encodeURIComponent(classId) + "/registrations/required", { method: "POST", body: JSON.stringify({ sessionId, term: "FIRST" }) }), successMessage: "Required subject registrations completed.", refresh: () => loadResultRequirements(classId) });
+  });
+  $("#result-assignment-form")?.addEventListener("submit", async event => {
+    event.preventDefault(); const form = event.currentTarget;
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#result-assignment-status"), actionName: "teaching assignment", operation: () => api("/api/admin/results/assignments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Teaching assignment created. The first assignment for a class, subject and session becomes primary.", refresh: loadResultAssignments });
+  });
   $("#result-assignment-list")?.addEventListener("click", async event => { const button = event.target.closest("[data-primary-assignment]"); if (!button) return; const reason = window.prompt("Reason for changing the primary result-entry teacher (optional):") || ""; try { await api(`/api/admin/results/assignments/${encodeURIComponent(button.dataset.primaryAssignment)}/primary`, { method: "PATCH", body: JSON.stringify({ reason }) }); await loadResultAssignments(); } catch (error) { showToast(error.message, "error"); } });
   $("#teacher-roster-load")?.addEventListener("click", () => openTeacherRoster().catch(error => setMessage("#teacher-result-status", error.message, "error")));
   $("#teacher-assignment-select")?.addEventListener("change", refreshTeacherPeriodOptions);
@@ -5927,7 +6059,9 @@ function initializeResultUI() {
   $("#broadsheet-print")?.addEventListener("click", () => window.print());
   $("#result-publication-controls")?.addEventListener("click", async event => { if (!event.target.closest("#publish-class-results")) return; const periodId = $("#publish-period-select")?.value, classId = $("#publish-class-select")?.value; if (!periodId || !classId) { setMessage("#publish-status", "Choose a period and class.", "error"); return; } try { await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/publish`, { method: "POST", body: "{}" }); setMessage("#publish-status", "Class results published.", "success"); } catch (error) { setMessage("#publish-status", error.message, "error"); } });
   $("#result-card-settings-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; const fields = Object.fromEntries(new FormData(form)); fields.paymentRequired = form.elements.paymentRequired.checked; try { await api("/api/admin/result-card/settings", { method: "PUT", body: JSON.stringify(fields) }); setMessage("#result-card-settings-status", "Payment settings saved.", "success"); await loadPhase5Data(); } catch (error) { setMessage("#result-card-settings-status", error.message, "error"); } });
-  $("#result-card-payment-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget; try { await api("/api/admin/result-card/payments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }); setMessage("#result-card-payment-status", "Payment recorded and receipt reference saved.", "success"); form.reset(); await loadPhase5Payments(); } catch (error) { setMessage("#result-card-payment-status", error.message, "error"); } });
+  $("#result-card-payment-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget;
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#result-card-payment-status"), actionName: "result-card payment recording", operation: () => api("/api/admin/result-card/payments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Payment recorded and receipt reference saved.", onSuccess: () => form.reset(), refresh: loadPhase5Payments });
+  });
   $("#admin-result-card-form")?.addEventListener("submit", async event => {
     event.preventDefault();
     if (currentUser?.role !== "ADMIN") return;
@@ -5963,7 +6097,14 @@ function initializeResultUI() {
   $("#result-card-payments-list")?.addEventListener("click", async event => { const reverse = event.target.closest("[data-reverse-payment]"), correct = event.target.closest("[data-correct-payment]"); if (correct) { const amount = window.prompt("Correct amount (must equal the configured result-card price):"); if (amount == null) return; const referenceNumber = window.prompt("Correct receipt/reference number:"); if (referenceNumber == null) return; const reason = window.prompt("Reason for correcting this payment:"); if (!reason || reason.trim().length < 4) return showToast("A correction reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(correct.dataset.correctPayment)}`, { method: "PATCH", body: JSON.stringify({ amount: Number(amount), referenceNumber, reason }) }); await loadPhase5Payments(); showToast("Payment corrected and audited."); } catch (error) { showToast(error.message, "error"); } return; } if (!reverse) return; const reason = window.prompt("Enter the reason for reversing this payment:"); if (!reason || reason.trim().length < 4) return showToast("A reversal reason is required.", "error"); try { await api(`/api/admin/result-card/payments/${encodeURIComponent(reverse.dataset.reversePayment)}/reverse`, { method: "POST", body: JSON.stringify({ reason }) }); await loadPhase5Payments(); showToast("Payment reversed and audited."); } catch (error) { showToast(error.message, "error"); } });
   $("#promotion-policy-form")?.addEventListener("submit", async event => { event.preventDefault(); const form = event.currentTarget, lines = form.elements.subjectRequirements.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean); const subjectRequirements = lines.map(line => { const [subjectId, minimumScore] = line.split(",").map(value => value.trim()); return { subjectId, minimumScore: Number(minimumScore) }; }); if (subjectRequirements.some(rule => !rule.subjectId || !Number.isFinite(rule.minimumScore))) return setMessage("#promotion-policy-status", "Use one subject ID and minimum score separated by a comma on each line.", "error"); try { await api("/api/admin/promotions/policy", { method: "PUT", body: JSON.stringify({ minimumAverage: Number(form.elements.minimumAverage.value), subjectRequirements, reason: form.elements.reason.value }) }); setMessage("#promotion-policy-status", "Promotion policy saved and audited.", "success"); } catch (error) { setMessage("#promotion-policy-status", error.message, "error"); } });
   $("#promotion-candidates-load")?.addEventListener("click", () => loadPromotionCandidates().catch(error => setMessage("#promotion-candidates-status", error.message, "error")));
-  $("#promotion-candidates-list")?.addEventListener("click", async event => { const button = event.target.closest("[data-promotion-action]"); if (!button) return; const action = button.dataset.promotionAction, reason = window.prompt(`Reason for ${action.toLowerCase()} decision:`); if (!reason || reason.trim().length < 4) return showToast("A decision reason is required.", "error"); const body = { enrollmentId: button.dataset.enrollment, resultPeriodId: $("#promotion-period-select").value, action, reason }; if (action === "APPROVE") { body.targetClassId = $("#promotion-target-class").value; body.targetSessionId = $("#promotion-target-session").value; } try { await api("/api/admin/promotions/decisions", { method: "POST", body: JSON.stringify(body) }); await loadPromotionCandidates(); showToast("Promotion decision saved."); } catch (error) { showToast(error.message, "error"); } });
+  $("#promotion-candidates-list")?.addEventListener("click", async event => {
+    const button = event.target.closest("[data-promotion-action]"); if (!button) return;
+    const action = button.dataset.promotionAction, reason = window.prompt("Reason for " + button.dataset.promotionAction.toLowerCase() + " decision:");
+    if (!reason || reason.trim().length < 4) return showToast("A decision reason is required.", "error");
+    const body = { enrollmentId: button.dataset.enrollment, resultPeriodId: $("#promotion-period-select").value, action, reason };
+    if (action === "APPROVE") { body.targetClassId = $("#promotion-target-class").value; body.targetSessionId = $("#promotion-target-session").value; }
+    await window.AdminAction.run({ lockElement: button, statusElement: $("#promotion-candidates-status"), actionName: "promotion decision", operation: () => api("/api/admin/promotions/decisions", { method: "POST", body: JSON.stringify(body) }), successMessage: "Promotion decision saved.", refresh: loadPromotionCandidates });
+  });
   if (canSettings) loadPhase5Data().catch(error => setMessage("#result-card-settings-status", error.message, "error"));
   if (canPayments) { loadPhase5Payments().catch(error => setMessage("#result-card-payment-status", error.message, "error")); loadPhase5Sessions().catch(error => setMessage("#result-card-payment-status", error.message, "error")); }
   if (canPromotions) loadPromotionPolicy().catch(error => setMessage("#promotion-policy-status", error.message, "error"));
@@ -6192,17 +6333,16 @@ async function initializeFormMasterAdminUI() {
     await loadFormMasterAdminLists();
   } catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
   $("#form-master-assignment-form")?.addEventListener("submit", async event => {
-    event.preventDefault();
-    try { await api("/api/admin/form-master/assignments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))) }); event.currentTarget.reset(); setMessage("#form-master-assignment-status", "Form Master assignment saved.", "success"); await loadFormMasterAdminLists(); }
-    catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
+    event.preventDefault(); const form = event.currentTarget;
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#form-master-assignment-status"), actionName: "Form Master assignment", operation: () => api("/api/admin/form-master/assignments", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }), successMessage: "Form Master assignment saved.", onSuccess: () => form.reset(), refresh: loadFormMasterAdminLists });
   });
+
   $("#refresh-pending-student-registrations")?.addEventListener("click", () => loadFormMasterAdminLists().catch(error => showToast(error.message, "error")));
   $("#pending-student-registrations-list")?.addEventListener("submit", async event => {
     const form = event.target.closest("[data-pending-registration]");
     if (!form) return;
     event.preventDefault();
-    try { const saved = await api(`/api/admin/student-registration-requests/${encodeURIComponent(form.dataset.pendingRegistration)}/approve`, { method: "POST", body: "{}" }); setMessage("#form-master-assignment-status", `Student identity approved and enrolled. Permanent Student ID: ${saved.student.studentId}.`, "success"); await loadFormMasterAdminLists(); await loadStudents(); }
-    catch (error) { setMessage("#form-master-assignment-status", error.message, "error"); }
+    await window.AdminAction.run({ lockElement: form, statusElement: $("#form-master-assignment-status"), actionName: "student approval and enrollment", operation: () => api(`/api/admin/student-registration-requests/${encodeURIComponent(form.dataset.pendingRegistration)}/approve`, { method: "POST", body: "{}" }), successMessage: "Student identity approved and enrolled.", onSuccess: saved => setMessage("#form-master-assignment-status", "Student identity approved and enrolled. Permanent Student ID: " + saved.student.studentId + ".", "success"), refresh: async () => { await loadFormMasterAdminLists(); await loadStudents(); } });
   });
 }
 
@@ -6218,6 +6358,7 @@ async function loadCentralSettings() {
   const put=(section,name,value)=>{const e=document.querySelector('[data-settings-form="'+section+'"] [name="'+name+'"]');if(e)e.value=value??"";};
   const p=s.schoolProfile;
   for(const k of ["name","abbreviation","logoUrl","address","phone","email","motto","principalName","principalTitle"])put("schoolProfile",k,p[k]);
+  const signaturePreview=$("#principal-signature-preview"), signatureEmpty=$("#principal-signature-empty"); if(signaturePreview){signaturePreview.hidden=!p.principalSignatureUrl;if(p.principalSignatureUrl)signaturePreview.src=p.principalSignatureUrl;} if(signatureEmpty)signatureEmpty.hidden=!!p.principalSignatureUrl;
   for(const k of ["navy","accent","gold"])put("schoolProfile",k,p.colours[k]);
   document.querySelector('[data-settings-form="schoolProfile"] [name="principalPublic"]').checked=!!p.principalPublic;
   put("academic","calendars",s.academic.calendars.map(x=>[x.sessionId,x.term,x.startsOn,x.endsOn].join(", ")).join("\n"));
@@ -6248,7 +6389,7 @@ function initializeCentralSettings() {
     const lines=v=>v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),pairs=v=>lines(v).map(x=>x.split(/[;,]\s*/));
     try{
       let settings;
-      if(section==="schoolProfile"){const {navy,accent,gold,...profile}=f;settings={...profile,principalPublic:form.elements.principalPublic.checked,colours:{navy,accent,gold}};}
+      if(section==="schoolProfile"){const {navy,accent,gold,...profile}=f;settings={...profile,principalSignatureUrl:centralSettingsCache?.settings?.schoolProfile?.principalSignatureUrl||"",principalPublic:form.elements.principalPublic.checked,colours:{navy,accent,gold}};}
       else if(section==="academic")settings={...centralSettingsCache.settings.academic,calendars:pairs(f.calendars).map(([sessionId,term,startsOn,endsOn])=>({sessionId,term:term?.toUpperCase(),startsOn,endsOn}))};
       else if(section==="assessment")settings={caMaxima:[1,2,3,4].map(i=>Number(f["ca"+i])),examinationMaximum:Number(f.examinationMaximum),totalMaximum:Number(f.totalMaximum),gradeBoundaries:pairs(f.gradeBoundaries).map(([grade,minimum])=>({grade,minimum:Number(minimum)}))};
       else if(section==="promotion")settings={minimumAverage:Number(f.minimumAverage),subjectRequirements:pairs(f.subjectRequirements).map(([subjectId,minimumScore])=>({subjectId,minimumScore:Number(minimumScore)})),reviewSettings:{requireReason:form.elements.requireReason.checked,allowOverride:form.elements.allowOverride.checked}};
@@ -6260,12 +6401,15 @@ function initializeCentralSettings() {
     }catch(error){const status=form.querySelector(".form-status");if(status){status.textContent=error.message;status.className="form-status error";}}
   }));
   $("#school-logo-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/logo",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#school-settings-status","Logo saved in a new settings version.","success");await loadCentralSettings();}catch(error){setMessage("#school-settings-status",error.message,"error");}});
+  $("#principal-signature-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/principal-signature",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#principal-signature-status","Principal signature saved and audited.","success");event.currentTarget.reset();await loadCentralSettings();}catch(error){setMessage("#principal-signature-status",error.message,"error");}});
+  $("#principal-signature-upload-form [name=image]")?.addEventListener("change",event=>{const file=event.currentTarget.files?.[0],preview=$("#principal-signature-preview"),empty=$("#principal-signature-empty");if(!file||!preview)return;if(preview.dataset.objectUrl)URL.revokeObjectURL(preview.dataset.objectUrl);const url=URL.createObjectURL(file);preview.dataset.objectUrl=url;preview.src=url;preview.hidden=false;if(empty)empty.hidden=true;});
+  $("#principal-signature-remove-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/principal-signature/remove",{method:"POST",body:JSON.stringify({reason:event.currentTarget.elements.reason.value})});setMessage("#principal-signature-status","Principal signature removed and audited.","success");event.currentTarget.reset();await loadCentralSettings();}catch(error){setMessage("#principal-signature-status",error.message,"error");}});
 }
 let reportSheetData = null;
 const reportCalculatedFields = new Set(["session","term","daysPresent","daysAbsent","totalSchoolDays","average","overallPosition","resultRemarks"]);
-const reportSchoolRecordFields = new Set(["studentPhoto","studentName","studentId","class","admissionDetails","affectiveAssessment","psychomotorAssessment","teacherComment","principalComment","teacherName","teacherSignature","teacherDate","principalName","principalSignature","principalDate","schoolStamp"]);
-const reportManualFields = new Set(["affectiveAssessment","psychomotorAssessment","teacherComment","principalComment","teacherSignature","teacherDate","principalSignature","principalDate","schoolStamp"]);
-const reportUnavailableFields = new Set(["daysPresent","daysAbsent","totalSchoolDays","admissionDetails","affectiveAssessment","psychomotorAssessment","teacherComment","principalComment","teacherSignature","teacherDate","principalSignature","principalDate","schoolStamp"]);
+const reportSchoolRecordFields = new Set(["studentPhoto","studentName","studentId","class","admissionDetails","affectiveAssessment","psychomotorAssessment","teacherComment","principalComment","principalName","principalSignature"]);
+const reportManualFields = new Set(["affectiveAssessment","psychomotorAssessment","teacherComment","principalComment"]);
+const reportUnavailableFields = new Set(["daysPresent","daysAbsent","totalSchoolDays","admissionDetails","affectiveAssessment","psychomotorAssessment","teacherComment","principalComment"]);
 function reportFieldHelp(id, prefix) {
   if (prefix === "column") return "Calculated from the approved result entry for each published term.";
   if (reportManualFields.has(id)) return reportUnavailableFields.has(id) ? "MANUAL ENTRY · Unavailable until this record can be saved for a student." : "MANUAL ENTRY · Entered by authorized staff when that record is supported.";
@@ -6296,7 +6440,7 @@ function renderReportSheetPreview(template) {
   const host=$("#report-sheet-preview");if(!host)return;host.replaceChildren();
   const frame=document.createElement("iframe");frame.title="Fictional sample official report preview";frame.style.cssText="display:block;width:100%;height:760px;border:0;background:white";host.append(frame);
   const doc=frame.contentDocument;doc.open();doc.write("<!doctype html><html><head></head><body></body></html>");doc.close();
-  window.renderOfficialReport({template,school:{name:"St. Joseph's Science and Technical College Makurdi",abbreviation:"SJSTCM",logoUrl:"/assets/images/logo.png",address:"Makurdi, Benue State",motto:"Diligence and Progress"},student:{studentId:"SAMPLE-0001",firstName:"Chika",middleName:"Sample",lastName:"Learner"},class:{name:"JSS 2 · Sample Arm"},session:{name:"2026/2027"},term:"FIRST",summary:{average:85.78,overallPosition:"3rd of 28 (sample)"},attendance:{daysPresent:58,daysAbsent:2,totalSchoolDays:60},comments:{teacher:"Fictional teacher remark for layout preview.",principal:"Fictional principal remark for layout preview."},affectiveAssessments:["Responsibility: 4/5 (sample)"],psychomotorAssessments:["Handwriting: 4/5 (sample)"],assessment:{gradeBoundaries:[{grade:"A",minimum:75},{grade:"B",minimum:65},{grade:"C",minimum:55},{grade:"D",minimum:45},{grade:"E",minimum:40},{grade:"F",minimum:0}]},results:[{subject:"Mathematics",caScore:36,examScore:55,totalScore:91,grade:"A"},{subject:"English Studies",caScore:34,examScore:50,totalScore:84,grade:"B"},{subject:"Basic Science",caScore:33,examScore:49,totalScore:82,grade:"B"}]},doc,{actions:false});
+  const savedProfile=centralSettingsCache?.settings?.schoolProfile||{};window.renderOfficialReport({template,school:{name:savedProfile.name||"St. Joseph's Science and Technical College Makurdi",abbreviation:savedProfile.abbreviation||"SJSTCM",logoUrl:savedProfile.logoUrl||"/assets/images/logo.png",address:savedProfile.address||"Makurdi, Benue State",motto:savedProfile.motto||"Diligence and Progress",principalName:savedProfile.principalName||"",principalSignatureUrl:savedProfile.principalSignatureUrl||""},student:{studentId:"SAMPLE-0001",firstName:"Chika",middleName:"Sample",lastName:"Learner"},class:{name:"JSS 2 · Sample Arm"},session:{name:"2026/2027"},term:"FIRST",summary:{average:85.78,overallPosition:"3rd of 28 (sample)"},attendance:{daysPresent:58,daysAbsent:2,totalSchoolDays:60},comments:{teacher:"Fictional teacher remark for layout preview.",principal:"Fictional principal remark for layout preview."},affectiveAssessments:["Responsibility: 4/5 (sample)"],psychomotorAssessments:["Handwriting: 4/5 (sample)"],assessment:{gradeBoundaries:[{grade:"A",minimum:75},{grade:"B",minimum:65},{grade:"C",minimum:55},{grade:"D",minimum:45},{grade:"E",minimum:40},{grade:"F",minimum:0}]},results:[{subject:"Mathematics",caScore:36,examScore:55,totalScore:91,grade:"A"},{subject:"English Studies",caScore:34,examScore:50,totalScore:84,grade:"B"},{subject:"Basic Science",caScore:33,examScore:49,totalScore:82,grade:"B"}]},doc,{actions:false});
   const banner=doc.createElement("div");banner.textContent="SAMPLE DATA · FICTIONAL LEARNER · NOT AN ACTUAL STUDENT RECORD";banner.style.cssText="position:fixed;z-index:3;top:0;left:0;right:0;text-align:center;padding:4px;background:#fff3ef;color:#9d3b26;border:1px solid #9d3b26;font:bold 11px Arial";doc.body.prepend(banner);
 }
 function initializeReportSheetDesigner() {

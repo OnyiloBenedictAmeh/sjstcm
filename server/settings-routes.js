@@ -79,6 +79,39 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
         }
       });
     });
+    app.post("/api/admin/settings/profile/principal-signature", ...admin, (req, res, next) => {
+      req.uploadType = "content";
+      uploadTools.imageUpload.single("image")(req, res, async error => {
+        if (error) return next(error);
+        if (!req.file) return errorResponse(res, "Choose a principal signature image.");
+        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+        if (reason.length < 4 || reason.length > 1000) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "A signature change reason between 4 and 1000 characters is required."); }
+        let uploadedAsset = null;
+        try {
+          const bytes = req.file.buffer || await import("node:fs/promises").then(fs => fs.readFile(req.file.path));
+          if (!signatureMatches(bytes, req.file.mimetype)) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "The signature must be a valid JPG, PNG or WebP image."); }
+          uploadedAsset = await uploadTools.storeUploadedImage(req.file, "content", "public");
+          const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
+          config.schoolProfile.principalSignatureUrl = uploadedAsset.photoUrl;
+          const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
+          return res.json({ revision: version.revision, settings: config.schoolProfile });
+        } catch (saveError) {
+          console.error("PRINCIPAL SIGNATURE SAVE ERROR:", saveError);
+          if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset); else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
+          return errorResponse(res, "Unable to save the principal signature.", 500);
+        }
+      });
+    });
+    app.post("/api/admin/settings/profile/principal-signature/remove", ...admin, async (req, res) => {
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+      if (reason.length < 4 || reason.length > 1000) return errorResponse(res, "A signature removal reason between 4 and 1000 characters is required.");
+      try {
+        const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
+        config.schoolProfile.principalSignatureUrl = "";
+        const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
+        return res.json({ revision: version.revision, settings: config.schoolProfile });
+      } catch (error) { console.error("PRINCIPAL SIGNATURE REMOVE ERROR:", error); return errorResponse(res, "Unable to remove the principal signature.", 500); }
+    });
   }
 
   app.get("/api/settings/public", async (_req, res) => {

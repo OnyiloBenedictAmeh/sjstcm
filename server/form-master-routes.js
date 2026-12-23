@@ -207,7 +207,7 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         prisma.enrollment.findMany({ where: { classId: req.params.classId, sessionId: req.params.sessionId, status: { in: ["ENROLLED", "PROMOTED"] } }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] })
       ]);
       if (!classRecord || !session) return bad(res, "Class or session not found.", 404);
-      return res.json({ class: classRecord, session, students: enrollments.map(enrollment => ({ ...enrollment.student, enrollment: { id: enrollment.id, status: enrollment.status } })) });
+      return res.json({ class: classRecord, session, students: enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE").map(enrollment => ({ ...enrollment.student, enrollment: { id: enrollment.id, status: enrollment.status } })) });
     } catch { return bad(res, "Unable to load this roster.", 500); }
   });
 

@@ -13,6 +13,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import multer from "multer";
 import fs from "fs";
+import { createHash, randomUUID } from "node:crypto";
 import path from "path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "url";
@@ -30,6 +31,7 @@ import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEma
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
+import { duplicateOverrideIsRecorded, findExactStudentNameMatches } from "./student-name-matching.js";
 
 
 // ============================================================
@@ -1810,7 +1812,8 @@ app.post(
           status,
           classId,
           sessionId,
-          provisionPortalAccount
+          provisionPortalAccount,
+          duplicateOverrideReason
         } = req.body;
 
 
@@ -1855,7 +1858,12 @@ app.post(
           return res.status(400).json({ error: "Permanent Student IDs are assigned automatically and cannot be entered manually." });
         }
 
-        if (firstName.trim().length > 100 || lastName.trim().length > 100 || (middleName && middleName.trim().length > 100)) {
+        const normalizedFirstName = firstName.trim().replace(/\s+/g, " ");
+        const normalizedMiddleName = middleName?.trim().replace(/\s+/g, " ") || null;
+        const normalizedLastName = lastName.trim().replace(/\s+/g, " ");
+        const duplicateReason = typeof duplicateOverrideReason === "string" ? duplicateOverrideReason.trim() : "";
+        if (duplicateReason.length > 1000) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: "The separate-student reason must be at most 1000 characters." }); }
+        if (normalizedFirstName.length > 100 || normalizedLastName.length > 100 || (normalizedMiddleName && normalizedMiddleName.length > 100)) {
           deleteUploadedFile(req.file?.path);
           return res.status(400).json({ error: "Student ID or name exceeds the allowed length." });
         }
@@ -1908,6 +1916,32 @@ app.post(
 
 
         // ------------------------------------------------------
+        const requestKey = String(req.get("Idempotency-Key") || "").trim();
+        if (!requestKey || requestKey.length > 200) {
+          deleteUploadedFile(req.file?.path);
+          return res.status(400).json({ error: "A valid student creation request key is required." });
+        }
+        const keyHash = createHash("sha256").update(requestKey, "utf8").digest("hex");
+        const photoHash = req.file?.path ? createHash("sha256").update(await fs.promises.readFile(req.file.path)).digest("hex") : null;
+        const payloadHash = createHash("sha256").update(JSON.stringify({
+          firstName: normalizedFirstName, middleName: normalizedMiddleName, lastName: normalizedLastName,
+          dateOfBirth: parsedDateOfBirth?.toISOString() || null, gender: gender?.trim() || null,
+          email: email?.trim() || null, phone: phone?.trim() || null, address: address?.trim() || null,
+          status: status || "ACTIVE", classId: classId || null, sessionId: sessionId || null,
+          provisionPortalAccount: provisionPortalAccount === true || provisionPortalAccount === "true", photoHash
+        }), "utf8").digest("hex");
+        const actorScope = req.user.sub;
+        const findPreviousRequest = () => prisma.$queryRaw`SELECT "payloadHash", "studentRecordId" FROM "StudentCreateRequest" WHERE "actorScope" = ${actorScope} AND "keyHash" = ${keyHash} LIMIT 1`;
+        const replayStudentRequest = async previous => {
+          if (previous.payloadHash.trim() !== payloadHash) { deleteUploadedFile(req.file?.path); return res.status(409).json({ error: "This creation request key was already used for different student details." }); }
+          const original = await prisma.student.findUnique({ where: { id: previous.studentRecordId }, include: { enrollments: { include: { class: true, session: true }, orderBy: { createdAt: "desc" } } } });
+          deleteUploadedFile(req.file?.path);
+          if (!original) return res.status(410).json({ error: "The student created by this request is no longer available. A retry will not create another profile." });
+          res.set("Idempotent-Replay", "true"); return res.status(200).json(original);
+        };
+        const previousRequest = await findPreviousRequest();
+        if (previousRequest.length) return replayStudentRequest(previousRequest[0]);
+
         // PHOTO URL
         // ------------------------------------------------------
 
@@ -1926,6 +1960,22 @@ app.post(
           await prisma.$transaction(
             async tx => {
 
+              const priorInTransaction = await tx.$queryRaw`SELECT "payloadHash", "studentRecordId" FROM "StudentCreateRequest" WHERE "actorScope" = ${actorScope} AND "keyHash" = ${keyHash} LIMIT 1`;
+              if (priorInTransaction.length) {
+                if (priorInTransaction[0].payloadHash.trim() !== payloadHash) { const conflict = new Error("This creation request key was already used for different student details."); conflict.code = "STUDENT_CREATE_IDEMPOTENCY_CONFLICT"; throw conflict; }
+                const original = await tx.student.findUnique({ where: { id: priorInTransaction[0].studentRecordId }, include: { enrollments: { include: { class: true, session: true }, orderBy: { createdAt: "desc" } } } });
+                if (!original) throw Object.assign(new Error("The original student request record is unavailable."), { code: "P2025" });
+                return { student: original, initialCredentials: null, replay: true };
+              }
+
+              // Serialize concurrent admissions for the same normalized name, then re-check inside the transaction.
+              const lockName = [normalizedFirstName, normalizedMiddleName || "", normalizedLastName].map(value => value.toLocaleLowerCase("en")).join("\u0000");
+              await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
+              const possibleMatches = findExactStudentNameMatches(await tx.student.findMany({ select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, dateOfBirth: true, status: true, createdAt: true, enrollments: { include: { class: { select: { name: true } }, session: { select: { name: true } } }, orderBy: { createdAt: "desc" } } } }), { firstName: normalizedFirstName, middleName: normalizedMiddleName, lastName: normalizedLastName });
+              if (!duplicateOverrideIsRecorded(possibleMatches, duplicateReason)) {
+                const duplicateError = new Error("An existing student has the same normalized full name."); duplicateError.code = "STUDENT_POSSIBLE_DUPLICATE"; duplicateError.matches = possibleMatches.map(student => ({ studentId: student.studentId, fullName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), dateOfBirth: student.dateOfBirth, status: student.status, admissions: student.enrollments.map(row => ({ className: row.class.name, sessionName: row.session.name, status: row.status })) })); throw duplicateError;
+              }
+
               const permanentStudentId = await assignNextStudentId(tx);
 
               const created =
@@ -1936,14 +1986,14 @@ app.post(
                     studentId: permanentStudentId,
 
                     firstName:
-                      firstName.trim(),
+                      normalizedFirstName,
 
                     middleName:
-                      middleName?.trim() ||
+                      normalizedMiddleName ||
                       null,
 
                     lastName:
-                      lastName.trim(),
+                      normalizedLastName,
 
                     dateOfBirth:
                       parsedDateOfBirth,
@@ -1973,6 +2023,10 @@ app.post(
                   }
 
                 });
+
+              if (possibleMatches.length) {
+                await tx.$executeRaw`INSERT INTO "StudentDuplicateOverrideAudit" ("id", "studentId", "actorUserId", "matchedStudentIds", "reason") VALUES (${randomUUID()}, ${created.id}, ${req.user.sub}, ${JSON.stringify(possibleMatches.map(match => match.id))}::jsonb, ${duplicateReason})`;
+              }
 
 
               // ------------------------------------------------
@@ -2009,6 +2063,8 @@ app.post(
                 : null;
 
 
+              const reservation = await tx.$queryRaw`INSERT INTO "StudentCreateRequest" ("id", "actorScope", "keyHash", "payloadHash", "studentRecordId") VALUES (${randomUUID()}, ${actorScope}, ${keyHash}, ${payloadHash}, ${created.id}) ON CONFLICT ("actorScope", "keyHash") DO NOTHING RETURNING "id"`;
+              if (!reservation.length) { const conflict = new Error("Student create request key was already reserved."); conflict.code = "STUDENT_CREATE_IDEMPOTENCY_CONFLICT"; throw conflict; }
               const studentRecord = await tx.student.findUnique({
 
                 where: {
@@ -2041,12 +2097,23 @@ app.post(
 
         databaseCommitted = true;
 
-        res.status(201).json(createdRecord.initialCredentials
+        res.status(createdRecord.replay ? 200 : 201).json(createdRecord.initialCredentials
           ? { ...createdRecord.student, initialCredentials: createdRecord.initialCredentials }
           : createdRecord.student);
 
 
       } catch (error) {
+        if (databaseCommitted && res.headersSent) return;
+        if (["P2002", "STUDENT_CREATE_IDEMPOTENCY_CONFLICT"].includes(error?.code)) {
+          try {
+            const previous = await findPreviousRequest();
+            if (previous.length) {
+              if (!databaseCommitted && uploadedImage) await cleanupNewImage(uploadedImage);
+              return replayStudentRequest(previous[0]);
+            }
+          }
+          catch (lookupError) { console.error("STUDENT CREATE IDEMPOTENCY LOOKUP ERROR:", lookupError); if (!res.headersSent) return res.status(500).json({ error: "Student creation outcome is uncertain. Check the student list before retrying." }); return; }
+        }
 
         if (!databaseCommitted) {
           await cleanupNewImage(uploadedImage);
@@ -2058,6 +2125,8 @@ app.post(
           "CREATE STUDENT ERROR:",
           error
         );
+
+        if (error?.code === "STUDENT_POSSIBLE_DUPLICATE") return res.status(409).json({ code: error.code, error: error.message, matches: error.matches || [] });
 
 
         if (
@@ -2123,11 +2192,28 @@ app.put(
         "email",
         "phone",
         "address",
-        "photoUrl",
+        "guardianName",
+        "guardianRelationship",
+        "guardianPhone",
+        "guardianEmail",
+        "guardianAddress",
         "status"
 
       ];
 
+
+      if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+        return res.status(400).json({ error: "Invalid student profile data." });
+      }
+
+      const profileState = await prisma.student.findUnique({ where: { id: req.params.id }, select: { status: true } });
+      if (!profileState) return res.status(404).json({ error: "Student not found." });
+      if (profileState.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles are read-only. Restore an archived profile before making profile changes." });
+
+      const unsupportedFields = Object.keys(req.body).filter(key => !allowed.includes(key));
+      if (unsupportedFields.length) {
+        return res.status(400).json({ error: "One or more submitted student fields cannot be changed." });
+      }
 
       const data =
         Object.fromEntries(
@@ -2143,7 +2229,11 @@ app.put(
 
         );
 
-      if ("status" in data && !["ACTIVE", "GRADUATED", "ALUMNI", "INACTIVE"].includes(data.status)) {
+      if (Object.keys(data).length === 0) {
+        return res.status(400).json({ error: "Provide at least one student profile field to update." });
+      }
+
+      if ("status" in data && (typeof data.status !== "string" || !["ACTIVE", "GRADUATED", "ALUMNI", "INACTIVE"].includes(data.status))) {
         return res.status(400).json({ error: "Student status is invalid." });
       }
 
@@ -2152,7 +2242,7 @@ app.put(
       // CLEAN STRING VALUES
       // ------------------------------------------------------
 
-      [
+      for (const key of [
         "firstName",
         "middleName",
         "lastName",
@@ -2160,19 +2250,18 @@ app.put(
         "email",
         "phone",
         "address",
-        "photoUrl"
-      ].forEach(key => {
-
-        if (key in data) {
-
-          data[key] =
-            data[key]
-              ?.toString()
-              .trim() || null;
-
+        "guardianName",
+        "guardianRelationship",
+        "guardianPhone",
+        "guardianEmail",
+        "guardianAddress"
+      ]) {
+        if (!(key in data)) continue;
+        if (data[key] !== null && typeof data[key] !== "string") {
+          return res.status(400).json({ error: `Student ${key} must be text.` });
         }
-
-      });
+        data[key] = data[key]?.trim() || null;
+      }
 
       if (("firstName" in data && !data.firstName) || ("lastName" in data && !data.lastName)) {
         return res.status(400).json({ error: "First and last name cannot be blank." });
@@ -2185,8 +2274,14 @@ app.put(
       if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
         return res.status(400).json({ error: "Enter a valid email address." });
       }
+      if (data.guardianEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.guardianEmail)) {
+        return res.status(400).json({ error: "Enter a valid parent or guardian email address." });
+      }
 
-
+      const maxLengths = { gender: 40, email: 254, phone: 40, address: 2000, guardianName: 160, guardianRelationship: 80, guardianPhone: 40, guardianEmail: 254, guardianAddress: 2000 };
+      for (const [key, max] of Object.entries(maxLengths)) {
+        if (data[key] && data[key].length > max) return res.status(400).json({ error: `Student ${key} exceeds the allowed length.` });
+      }
       // ------------------------------------------------------
       // DATE
       // ------------------------------------------------------
@@ -2202,17 +2297,12 @@ app.put(
 
         } else {
 
-          const parsed =
-            new Date(
-              data.dateOfBirth
-            );
+          const dateText = data.dateOfBirth;
+          const parsed = typeof dateText === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateText)
+            ? new Date(`${dateText}T00:00:00.000Z`)
+            : null;
 
-
-          if (
-            Number.isNaN(
-              parsed.getTime()
-            )
-          ) {
+          if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== dateText || parsed > new Date()) {
 
             return res.status(400).json({
               error:
@@ -2230,8 +2320,13 @@ app.put(
       }
 
 
-      const student =
-        await prisma.student.update({
+      const auditChanges = {
+        ...data,
+        ...(data.dateOfBirth instanceof Date ? { dateOfBirth: data.dateOfBirth.toISOString() } : {})
+      };
+
+      const student = await prisma.$transaction(async tx => {
+        const updated = await tx.student.update({
 
           where: {
             id:
@@ -2258,6 +2353,11 @@ app.put(
           }
 
         });
+        await tx.studentProfileAudit.create({
+          data: { studentId: updated.id, actorUserId: req.user.sub, changes: auditChanges }
+        });
+        return updated;
+      });
 
 
       res.json(student);
@@ -2370,8 +2470,8 @@ app.post(
         );
 
 
-        const updated =
-          await prisma.student.update({
+        const updated = await prisma.$transaction(async tx => {
+          const saved = await tx.student.update({
 
             where: {
               id:
@@ -2400,6 +2500,15 @@ app.post(
             }
 
           });
+          await tx.studentProfileAudit.create({
+            data: {
+              studentId: saved.id,
+              actorUserId: req.user.sub,
+              changes: { photoUrl: uploadedImage.photoUrl }
+            }
+          });
+          return saved;
+        });
 
         databaseCommitted = true;
 

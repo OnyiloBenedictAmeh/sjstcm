@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+
+const source = await readFile(new URL("../public/js/student-create-attempt.js", import.meta.url), "utf8");
+const createAttempt = vm.runInNewContext(`${source}; window.StudentCreateAttempt.create`, { window: {}, encodeURIComponent });
+
+test("duplicate clicks and network retries reuse one creation key until confirmed success", () => {
+  const values = new Map(); let keyNumber = 0;
+  const attempt = createAttempt({ storage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) }, actorId: "admin-1", createKey: () => `request-${++keyNumber}` });
+  const simultaneousClickKey = attempt.begin(), retryKey = attempt.begin();
+  assert.equal(simultaneousClickKey, retryKey);
+  assert.equal(attempt.begin(), "request-1");
+  attempt.complete();
+  assert.equal(attempt.begin(), "request-2");
+});
+
+test("server serializes normalized same-name admissions and replays an existing key before duplicate warning", async () => {
+  const server = await readFile(new URL("../server/index.js", import.meta.url), "utf8");
+  assert.match(server, /pg_advisory_xact_lock\(hashtextextended/);
+  assert.match(server, /priorInTransaction/);
+  assert.match(server, /STUDENT_POSSIBLE_DUPLICATE/);
+  assert.match(server, /StudentCreateRequest/);
+  const hashedPayload = server.match(/JSON\.stringify\(\{([\s\S]*?)\}\), "utf8"\)\.digest\("hex"\)/)?.[1] || "";
+  assert.doesNotMatch(hashedPayload,/duplicateReason/);
+});

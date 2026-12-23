@@ -4,8 +4,9 @@ import express from "express";
 import { createServer } from "node:http";
 import { registerResultRoutes } from "../server/result-routes.js";
 import ExcelJS from "exceljs";
+import { TC1_FIRST_TERM_SUBJECTS } from "../server/technical-curriculum.js";
 
-const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student", "studentSubjectRegistration", "department", "marksheetImport"];
+const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student", "studentSubjectRegistration", "studentSubjectRegistrationAudit", "department", "marksheetImport"];
 const db = Object.fromEntries(names.map(name => [name, []]));
 let server, origin;
 
@@ -52,12 +53,13 @@ function model(name) {
   return {
     findUnique: async ({ where }) => rows().find(row => matches(row, normalizeWhere(where), name)) || null,
     findFirst: async ({ where = {} } = {}) => rows().find(row => matches(row, where, name)) || null,
-    findMany: async ({ where = {}, include = {} } = {}) => rows().filter(row => matches(row, where, name)).map(row => {
+    findMany: async ({ where = {}, include = {}, select = {} } = {}) => rows().filter(row => matches(row, where, name)).map(row => {
       const copy = structuredClone(row);
       if (name === "classSubjectRequirement" && include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
       if (name === "classSubjectRequirement" && include.exemptions) copy.exemptions = db.resultSubjectExemption.filter(item => item.requirementId === row.id && (!include.exemptions.where?.resultPeriodId || item.resultPeriodId === include.exemptions.where.resultPeriodId));
       if (name === "resultPeriod" && include.session) copy.session = structuredClone(db.session.find(item => item.id === row.sessionId));
       if (name === "enrollment" && include.student) copy.student = structuredClone(db.student.find(item => item.id === row.studentId));
+      if (name === "enrollment" && (include.departmentAssignments || select.departmentAssignments)) { const relation = include.departmentAssignments || select.departmentAssignments; copy.departmentAssignments = structuredClone(db.enrollmentDepartmentAssignment?.filter(item => item.enrollmentId === row.id && item.term === relation.where?.term) || []); }
       if (name === "enrollment" && include.departmentAssignments) copy.departmentAssignments = db.enrollmentDepartmentAssignment?.filter(item => item.enrollmentId === row.id && item.term === include.departmentAssignments.where?.term).map(item => ({ ...structuredClone(item), department: structuredClone(db.department.find(department => department.id === item.departmentId)) })) || [];
       if (name === "studentSubjectRegistration" && include.subject) copy.subject = structuredClone(db.subject.find(item => item.id === row.subjectId));
       if (name === "studentSubjectResult") {
@@ -74,9 +76,9 @@ function model(name) {
       return copy;
     }),
     create: async ({ data }) => {
-      const row = { id: `${name}-${rows().length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...(name === "subject" ? { isActive: true } : {}), ...(name === "classSubjectRequirement" ? { term: null, departmentId: null } : {}), ...(name === "resultSubmission" ? { status: "DRAFT" } : {}), ...(name === "studentSubjectResult" ? { attendance: "PRESENT" } : {}), ...structuredClone(data) };
+      const row = { id: `${name}-${rows().length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...(name === "subject" ? { isActive: true } : {}), ...(name === "classSubjectRequirement" ? { term: null, departmentId: null } : {}), ...(name === "studentSubjectRegistration" ? { status: "REGISTERED" } : {}), ...(name === "resultSubmission" ? { status: "DRAFT" } : {}), ...(name === "studentSubjectResult" ? { attendance: "PRESENT" } : {}), ...structuredClone(data) };
       if (name === "resultPeriod" && rows().some(item => item.sessionId === row.sessionId && item.term === row.term)) throw Object.assign(new Error(), { code: "P2002" });
-      if (name === "classSubjectRequirement" && rows().some(item => item.classId === row.classId && item.sessionId === row.sessionId && item.subjectId === row.subjectId)) throw Object.assign(new Error(), { code: "P2002" });
+      if (name === "classSubjectRequirement" && rows().some(item => item.classId === row.classId && item.sessionId === row.sessionId && item.subjectId === row.subjectId && (item.scopeKey || "LEGACY") === (row.scopeKey || "LEGACY"))) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "teachingAssignment" && rows().some(item => item.staffProfileId === row.staffProfileId && item.classId === row.classId && item.subjectId === row.subjectId && item.sessionId === row.sessionId)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "teachingAssignment" && row.isPrimary && rows().some(item => item.isPrimary && item.classId === row.classId && item.subjectId === row.subjectId && item.sessionId === row.sessionId)) throw Object.assign(new Error(), { code: "P2002" });
       if (name === "resultSubmission" && rows().some(item => item.resultPeriodId === row.resultPeriodId && item.classId === row.classId && item.subjectId === row.subjectId && item.teachingAssignmentId === row.teachingAssignmentId)) throw Object.assign(new Error(), { code: "P2002" });
@@ -178,6 +180,34 @@ test("result configuration requires Admin authorization and stores class/session
   assert.equal((await requireSubjects([subject.id])).status, 200);
   assert.equal(db.classSubjectRequirement.length, 1);
   assert.equal((await call("/api/admin/results/periods", "admin", "POST", { sessionId: "session1", term: "FOURTH" })).status, 400);
+});
+
+test("Department Pending TC1 students can be registered for each compulsory First Term subject exactly once", async () => {
+  db.class[0].name = "TC1";
+  const subjects = [];
+  for (const name of TC1_FIRST_TERM_SUBJECTS) subjects.push(await createSubject(name));
+  await createPeriod();
+  const preset = await call("/api/admin/results/classes/class1/curriculum/tc1-first-term", "admin", "POST", { sessionId: "session1" });
+  assert.equal(preset.status, 200, await preset.clone().text());
+  assert.equal(db.classSubjectRequirement.length, 23);
+  assert.ok(db.classSubjectRequirement.every(row => row.term === "FIRST" && row.departmentId == null));
+  assert.equal((await call("/api/admin/results/classes/class1/curriculum/tc1-first-term", "teacher", "POST", { sessionId: "session1" })).status, 403);
+  const first = await call("/api/admin/results/classes/class1/registrations/required", "admin", "POST", { sessionId: "session1", term: "FIRST" });
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal((await first.json()).departmentPendingStudents, 2);
+  assert.equal(db.studentSubjectRegistration.length, 46, "both students get each of the 23 subjects despite having no department");
+  const departmentSubject = await createSubject("Electrical Practice");
+  db.classSubjectRequirement.push({ id: "electrical-extra", classId: "class1", sessionId: "session1", term: "FIRST", subjectId: departmentSubject.id, departmentId: "electrical", scopeKey: "TC1_FIRST_ELECTRICAL" });
+  db.enrollmentDepartmentAssignment = [{ enrollmentId: "enroll1", term: "FIRST", departmentId: "electrical" }, { enrollmentId: "enroll2", term: "FIRST", departmentId: "electrical" }];
+  const afterDepartmentAssignment = await call("/api/admin/results/classes/class1/registrations/required", "admin", "POST", { sessionId: "session1", term: "FIRST" });
+  assert.equal(afterDepartmentAssignment.status, 200);
+  assert.equal(db.studentSubjectRegistration.length, 48, "department-specific subjects are added without replacing the original 23");
+  assert.equal(db.studentSubjectRegistration.filter(row => row.subjectId !== departmentSubject.id).length, 46);
+  const second = await call("/api/admin/results/classes/class1/registrations/required", "admin", "POST", { sessionId: "session1", term: "FIRST" });
+  assert.equal(second.status, 200);
+  assert.equal(db.studentSubjectRegistration.length, 48, "repeat requests do not duplicate registrations");
+  assert.equal(db.studentSubjectRegistrationAudit.length, 48);
+  assert.equal(db.studentSubjectRegistration.every(row => row.status === "REGISTERED"), true);
 });
 
 test("only primary assigned teachers can enter results and primary changes are audited", async () => {

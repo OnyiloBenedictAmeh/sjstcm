@@ -189,6 +189,11 @@ model User {
   createdSubjectRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationCreator")
   subjectRegistrationAuditEvents StudentSubjectRegistrationAudit[] @relation("SubjectRegistrationAuditActor")
   marksheetImports MarksheetImport[]
+  studentProfileAudits StudentProfileAudit[] @relation("StudentProfileAuditActor")
+  studentArchiveAudits StudentArchiveAudit[] @relation("StudentArchiveAuditActor")
+  studentDuplicateOverrideAudits StudentDuplicateOverrideAudit[] @relation("StudentDuplicateOverrideActor")
+  studentArchivesCreated StudentArchive[] @relation("StudentArchiveCreator")
+  studentArchivesRestored StudentArchive[] @relation("StudentArchiveRestorer")
 }
 
 model AccountAudit {
@@ -229,6 +234,11 @@ model Student {
   email          String?
   phone          String?
   address        String?
+  guardianName   String?
+  guardianRelationship String?
+  guardianPhone  String?
+  guardianEmail  String?
+  guardianAddress String?
   photoUrl       String?
   status         StudentStatus @default(ACTIVE)
   userId         String?       @unique
@@ -244,6 +254,72 @@ model Student {
   continuations StudentContinuation[]
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
+  profileAudit   StudentProfileAudit[]
+  duplicateArchive StudentArchive?
+  archiveAudit StudentArchiveAudit[]
+  duplicateOverrideAudits StudentDuplicateOverrideAudit[]
+}
+
+model StudentArchive {
+  id                 String        @id @default(cuid())
+  studentId          String        @unique
+  canonicalStudentId String
+  reason             String
+  priorStatus        StudentStatus
+  priorAccountActive Boolean
+  archivedAt         DateTime      @default(now())
+  archivedByUserId   String
+  restoredAt         DateTime?
+  restoredByUserId   String?
+  restoreReason      String?
+  student            Student       @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  archivedBy         User          @relation("StudentArchiveCreator", fields: [archivedByUserId], references: [id], onDelete: Restrict)
+  restoredBy         User?         @relation("StudentArchiveRestorer", fields: [restoredByUserId], references: [id], onDelete: Restrict)
+
+  @@index([canonicalStudentId])
+}
+
+model StudentArchiveAudit {
+  id          String   @id @default(cuid())
+  studentId   String
+  actorUserId String
+  action      String
+  reason      String
+  before      Json
+  after       Json
+  createdAt   DateTime @default(now())
+  student     Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  actor       User     @relation("StudentArchiveAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([studentId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model StudentDuplicateOverrideAudit {
+  id                  String   @id @default(cuid())
+  studentId           String
+  actorUserId         String
+  matchedStudentIds   Json
+  reason              String
+  createdAt           DateTime @default(now())
+  student             Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  actor               User     @relation("StudentDuplicateOverrideActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([studentId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model StudentProfileAudit {
+  id           String   @id @default(cuid())
+  studentId    String
+  actorUserId  String
+  changes      Json
+  createdAt    DateTime @default(now())
+  student      Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  actor        User     @relation("StudentProfileAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([studentId, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model Class {
@@ -969,6 +1045,18 @@ model StaffProfileCreateRequest {
   @@index([staffProfileId])
 }
 
+// Idempotency tombstone for Admin student creation; no student FK so retries cannot recreate a deleted profile.
+model StudentCreateRequest {
+  id             String   @id @default(cuid())
+  actorScope     String
+  keyHash        String   @db.Char(64)
+  payloadHash    String   @db.Char(64)
+  studentRecordId String
+  createdAt      DateTime @default(now())
+
+  @@unique([actorScope, keyHash])
+  @@index([studentRecordId])
+}
 model AlumniReview {
   id             String             @id @default(cuid())
   alumniId       String

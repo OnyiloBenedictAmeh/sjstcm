@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { registerStudentArchiveRoutes } from "./student-archive-routes.js";
+import { findExactStudentNameMatches } from "./student-name-matching.js";
 
 const ENROLLMENT_STATUSES = new Set(["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"]);
 const STAFF_EMPLOYMENT_STATUSES = new Set(["CURRENT", "FORMER"]);
@@ -130,6 +132,17 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
   const manageAcademics = [auth, requirePermission("ACADEMICS_MANAGE")];
   const viewStaff = [auth, requirePermission("STAFF_VIEW")];
   const manageStaff = [auth, requirePermission("STAFF_MANAGE")];
+  registerStudentArchiveRoutes(app, prisma, auth, requirePermission);
+
+  app.get("/api/admin/students/possible-duplicates", ...manageStudents, async (req, res) => {
+    const candidate = { firstName: clean(req.query.firstName), middleName: clean(req.query.middleName), lastName: clean(req.query.lastName) };
+    if (!candidate.firstName || !candidate.lastName) return bad(res, "First name and surname are required.");
+    try {
+      const students = await prisma.student.findMany({ select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, dateOfBirth: true, status: true, createdAt: true, enrollments: { include: { class: { select: { name: true } }, session: { select: { name: true } } }, orderBy: { createdAt: "desc" } } } });
+      const matches = findExactStudentNameMatches(students, candidate).map(student => ({ studentId: student.studentId, fullName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), dateOfBirth: student.dateOfBirth, status: student.status, createdAt: student.createdAt, admissions: student.enrollments.map(row => ({ className: row.class.name, sessionName: row.session.name, status: row.status })) }));
+      return res.json({ matches });
+    } catch (error) { return apiError(res, error, "POSSIBLE DUPLICATE LOOKUP ERROR"); }
+  });
 
   app.get("/api/admin/staff/options", ...viewStaff, async (_, res) => {
     try {
@@ -360,6 +373,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         select: {
           id: true, studentId: true, firstName: true, middleName: true, lastName: true,
           dateOfBirth: true, gender: true, email: true, phone: true, address: true,
+          guardianName: true, guardianRelationship: true, guardianPhone: true,
+          guardianEmail: true, guardianAddress: true,
           photoUrl: true, status: true, userId: true, createdAt: true, updatedAt: true,
           user: { select: { id: true, username: true, email: true, role: true, isActive: true, mustChangePassword: true, createdAt: true } },
           enrollments: {
@@ -372,6 +387,9 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         }
       });
       if (!student) return res.status(404).json({ error: "Student not found." });
+      let archive = null, archiveWorkflowReady = true;
+      try { const rows = await prisma.$queryRaw`SELECT "canonicalStudentId", "reason", "archivedAt", "archivedByUserId", "restoredAt", "restoredByUserId", "restoreReason" FROM "StudentArchive" WHERE "studentId" = ${student.id} LIMIT 1`; archive = rows[0] || null; }
+      catch (error) { archiveWorkflowReady = false; if (error?.code === "P2021" || error?.code === "P2010") console.warn("Student archival schema is not available; archive controls are disabled until its migration is applied."); }
       const permissions = req.user.role === "ADMIN" ? ["RESULTS_REVIEW"] : await getCurrentPermissions(req.user.sub);
       const currentEnrollment = student.enrollments.find(item => item.session.isCurrent && item.status === "ENROLLED") || null;
       const academicRecords = permissions.includes("RESULTS_REVIEW")
@@ -386,6 +404,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         hasPortalAccount: Boolean(student.userId),
         userId: undefined,
         portalAccount: student.user,
+        archive,
+        archiveWorkflowReady,
         currentEnrollment,
         ...(academicRecords ? { academicRecords } : {})
       });
@@ -415,11 +435,12 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     if (!ENROLLMENT_STATUSES.has(status)) return bad(res, "Enrollment status is invalid.");
     try {
       const [student, classRecord, session] = await Promise.all([
-        prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true } }),
+        prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
         prisma.class.findUnique({ where: { id: classId }, select: { id: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
       if (!student || !classRecord || !session) return res.status(404).json({ error: "Student, class, or session not found." });
+      if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot receive new enrollments." });
       const enrollment = await prisma.enrollment.create({ data: { studentId: student.id, classId, sessionId, status }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
       return res.status(201).json(enrollment);
     } catch (error) { return apiError(res, error, "ADMIN ENROLLMENT CREATE ERROR"); }
@@ -429,6 +450,9 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     const status = clean(req.body.status);
     if (!ENROLLMENT_STATUSES.has(status)) return bad(res, "Enrollment status is invalid.");
     try {
+      const owner = await prisma.student.findUnique({ where: { id: req.params.id }, select: { status: true } });
+      if (!owner) return res.status(404).json({ error: "Student not found." });
+      if (owner.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student enrollment history cannot be changed." });
       const current = await prisma.enrollment.findUnique({ where: { id: req.params.enrollmentId }, select: { id: true, studentId: true } });
       if (!current || current.studentId !== req.params.id) return res.status(404).json({ error: "Enrollment not found for this student." });
       const enrollment = await prisma.enrollment.update({ where: { id: current.id }, data: { status }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
@@ -441,12 +465,13 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     if (!enrollmentId || !classId || !sessionId) return bad(res, "enrollmentId, classId, and sessionId are required.");
     try {
       const [student, previous, classRecord, session] = await Promise.all([
-        prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true } }),
+        prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
         prisma.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, studentId: true, status: true, sessionId: true } }),
         prisma.class.findUnique({ where: { id: classId }, select: { id: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
       if (!student || !previous || previous.studentId !== req.params.id || !classRecord || !session) return res.status(404).json({ error: "Student, enrollment, class, or session not found." });
+      if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot be transferred." });
       if (previous.status !== "ENROLLED") return bad(res, "Only an active enrollment can be transferred.");
       if (previous.sessionId === sessionId) return bad(res, "A transfer must use a different academic session.");
       const result = await prisma.$transaction(async tx => {

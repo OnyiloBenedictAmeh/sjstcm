@@ -10,7 +10,7 @@ const reportFields = [
   ["average","Average","performance"],["overallPosition","Overall position","performance"],["resultRemarks","Result remarks","performance"],
   ["affectiveAssessment","Affective assessment","domains"],["psychomotorAssessment","Psychomotor assessment","domains"],
   ["teacherComment","Form Master/class teacher comments","comments"],["principalComment","Principal/head teacher comments","comments"],
-  ["teacherName","Teacher name","signatures"],["teacherSignature","Teacher signature","signatures"],["teacherDate","Teacher date","signatures"],["principalName","Principal name","signatures"],["principalSignature","Principal signature","signatures"],["principalDate","Principal date","signatures"],["schoolStamp","School stamp","signatures"],
+  ["principalName","Principal name","signatures"],["principalSignature","Principal signature","signatures"],
   ["footerText","Footer text","footer"]
 ];
 const reportColumns = [["subject","Subject"],["caScore","CA (40)"],["examScore","Examination (60)"],["totalScore","Total (100)"],["grade","Grade"]];
@@ -25,6 +25,11 @@ export function defaultReportSheet() {
     customFields: []
   };
 }
+function normalizeReportSheet(value) {
+  const source = value || defaultReportSheet(), supported = new Set(reportFields.map(row => row[0]));
+  const fields = (source.fields || defaultReportSheet().fields).filter(field => supported.has(field.id)).sort((a,b) => a.order-b.order).map((field,index) => ({ ...field, order: index + 1 }));
+  return { ...source, fields };
+}
 const DEFAULT_CONFIG = {
   schoolProfile: {
     name: "St. Joseph's Science and Technical College",
@@ -36,6 +41,7 @@ const DEFAULT_CONFIG = {
     motto: "",
     principalName: "",
     principalTitle: "",
+    principalSignatureUrl: "",
     principalPublic: false,
     colours: { navy: "#082b59", accent: "#0057b8", gold: "#f7c900" }
   },
@@ -52,7 +58,7 @@ export function defaultSchoolSettings() { return clone(DEFAULT_CONFIG); }
 
 export async function currentSchoolSettings(prisma, actorUserId) {
   let current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
-  if (current) return { ...current.version, config: { ...current.version.config, reportSheet: current.version.config.reportSheet || defaultReportSheet() } };
+  if (current) return { ...current.version, config: { ...current.version.config, schoolProfile: { ...DEFAULT_CONFIG.schoolProfile, ...current.version.config.schoolProfile }, reportSheet: normalizeReportSheet(current.version.config.reportSheet) } };
   const [finance, promotion] = await Promise.all([
     prisma.resultCardSettings.findUnique({ where: { id: "default" } }).catch(() => null),
     prisma.promotionPolicy.findUnique({ where: { id: "default" }, include: { subjectRequirements: true } }).catch(() => null)
@@ -68,7 +74,7 @@ export async function currentSchoolSettings(prisma, actorUserId) {
     }, { isolationLevel: "Serializable" });
   } catch (error) { if (error?.code !== "P2002" && error?.code !== "P2034") throw error; }
   current = await prisma.schoolSettingsCurrent.findUnique({ where: { id: "default" }, include: { version: true } });
-  return current?.version ? { ...current.version, config: { ...current.version.config, reportSheet: current.version.config.reportSheet || defaultReportSheet() } } : null;
+  return current?.version ? { ...current.version, config: { ...current.version.config, schoolProfile: { ...DEFAULT_CONFIG.schoolProfile, ...current.version.config.schoolProfile }, reportSheet: normalizeReportSheet(current.version.config.reportSheet) } } : null;
 }
 
 async function syncLegacySettings(tx, section, config, actorUserId, reason) {
@@ -116,6 +122,7 @@ export async function validateSettingsSection(prisma, section, input) {
     if (!p.colours || !["navy", "accent", "gold"].every(key => validColor(p.colours[key]))) return "Enter six-digit hex values for navy, accent and gold colours.";
     if (typeof p.principalPublic !== "boolean") return "Principal visibility must be enabled or disabled explicitly.";
     if (typeof p.logoUrl !== "string" || p.logoUrl.length > 2048 || !(p.logoUrl.startsWith("/assets/images/") || p.logoUrl.startsWith("/uploads/content/") || /^https:\/\//i.test(p.logoUrl))) return "Logo must use an existing school asset, shared content upload, or HTTPS URL.";
+    if (typeof p.principalSignatureUrl !== "string" || p.principalSignatureUrl.length > 2048 || (p.principalSignatureUrl && !(p.principalSignatureUrl.startsWith("/uploads/content/") || /^https:\/\//i.test(p.principalSignatureUrl)))) return "Principal signature must use a shared content upload or HTTPS URL.";
     return null;
   }
   if (section === "academic") {

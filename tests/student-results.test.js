@@ -86,4 +86,11 @@ test("official report renderer preserves all supplied subjects and printable pag
   assert.match(renderer, /Grading Key/);
   assert.match(renderer, /Principal's Remark/);
   assert.doesNotMatch(renderer, /Admission Number/);
+  assert.match(renderer,/payload\.school\?\.principalName/);
+  assert.match(renderer,/payload\.school\?\.principalSignatureUrl/);
+  assert.doesNotMatch(renderer,/Class Teacher\x27s Signature/);
+  assert.doesNotMatch(renderer,/Parent \/ Guardian/);
+  assert.match(renderer,/if\(principalName\|\|safeUrl\(signatureUrl\)\)/);
+  const phases=await readFile(new URL("../server/phase5-routes.js",import.meta.url),"utf8");
+  assert.equal((phases.match(/principalSignatureUrl: settings\.schoolProfile\?\.principalSignatureUrl/g)||[]).length,2,"student portal and Admin result cards both include the saved signature");
 });

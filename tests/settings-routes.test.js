@@ -7,6 +7,7 @@ import { registerSchoolSettingsRoutes } from "../server/settings-routes.js";
 
 const state = { revision: 1, config: defaultSchoolSettings(), audits: [] };
 let server, origin;
+const uploadTools={imageUpload:{single:()=> (req,_res,done)=>{req.file={buffer:Buffer.from([137,80,78,71,13,10,26,10,0]),mimetype:"image/png",path:"/tmp/signature.png"};done();}},storeUploadedImage:async()=>({photoUrl:"https://blob.example.test/principal-signature.png"}),cleanupNewImage:async()=>{}};
 const auth = (req,res,next) => { const role=req.get("x-role"); if(!role)return res.status(401).json({error:"Authentication required"}); req.user={role,sub:"admin-1"}; next(); };
 const allow = (...roles) => (req,res,next) => roles.includes(req.user.role) ? next() : res.status(403).json({error:"Forbidden"});
 const permission = key => (req,res,next) => (req.get("x-permission")===key) ? next() : res.status(403).json({error:"Forbidden"});
@@ -20,7 +21,7 @@ const prisma = {
   resultCardSettings: { findUnique: async () => null }, promotionPolicy: { findUnique: async () => null }
 };
 
-before(async()=>{const app=express();app.use(express.json());registerSchoolSettingsRoutes(app,prisma,auth,allow,permission,{});server=createServer(app);await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));origin="http://127.0.0.1:"+server.address().port;});
+before(async()=>{const app=express();app.use(express.json());registerSchoolSettingsRoutes(app,prisma,auth,allow,permission,uploadTools);server=createServer(app);await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));origin="http://127.0.0.1:"+server.address().port;});
 after(async()=>{if(server)await new Promise(resolve=>server.close(resolve));});
 beforeEach(()=>{state.revision=1;state.config=defaultSchoolSettings();state.audits=[];state.nextConfig=null;});
 const request=(path,{role="ADMIN",permitted=true,method="GET",body}={})=>fetch(origin+path,{method,headers:{...(role?{"x-role":role}:{}),...(permitted?{"x-permission":"SYSTEM_MANAGE"}:{}),...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -49,6 +50,18 @@ test("new central settings defaults match the handbook assessment and promotion 
   assert.equal(settings.promotion.minimumAverage,45);
 });
 
+test("principal settings validate signature assets and upload/removal persist with audited versions",async()=>{
+  const profile={...defaultSchoolSettings().schoolProfile,principalSignatureUrl:"https://blob.example.test/sign.png"};
+  assert.equal(await validateSettingsSection(prisma,"schoolProfile",profile),null);
+  assert.match(await validateSettingsSection(prisma,"schoolProfile",{...profile,principalSignatureUrl:"javascript:alert(1)"}),/Principal signature/);
+  const uploaded=await request("/api/admin/settings/profile/principal-signature",{method:"POST",body:{reason:"Approved signature replacement"}});
+  assert.equal(uploaded.status,200); assert.equal(state.config.schoolProfile.principalSignatureUrl,"https://blob.example.test/principal-signature.png");
+  assert.equal(state.audits.at(-1).section,"schoolProfile");
+  const removed=await request("/api/admin/settings/profile/principal-signature/remove",{method:"POST",body:{reason:"Principal departed"}});
+  assert.equal(removed.status,200); assert.equal(state.config.schoolProfile.principalSignatureUrl,"");
+  assert.equal(state.audits.length,2);
+});
+
 test("report-sheet templates validate supported fields, layouts and order",async()=>{
   const template=defaultReportSheet();
   assert.equal(await validateSettingsSection(prisma,"reportSheet",template),null);
@@ -58,6 +71,7 @@ test("report-sheet templates validate supported fields, layouts and order",async
 });
 
 test("Admin can save and retrieve central settings with previous and new values in audit history",async()=>{
+  state.config.schoolProfile.principalSignatureUrl="https://blob.example.test/existing-signature.png";
   const before=structuredClone(state.config.schoolProfile),after={...before,name:"St Joseph's College"};
   const response=await request("/api/admin/settings/schoolProfile",{method:"PUT",body:{reason:"Approved school name update",settings:after}});
   assert.equal(response.status,200);

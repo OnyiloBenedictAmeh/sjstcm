@@ -707,7 +707,7 @@
             <button class="button secondary active" type="button" data-settings-tab="schoolProfile">School Profile</button><button class="button secondary" type="button" data-settings-tab="academic">Academic</button><button class="button secondary" type="button" data-settings-tab="assessment">Assessment</button><button class="button secondary" type="button" data-settings-tab="promotion">Promotion</button><button class="button secondary" type="button" data-settings-tab="resultPolicies">Result Policies</button><button class="button secondary" type="button" data-settings-tab="finance">Finance</button><button class="button secondary" type="button" data-settings-tab="assessmentDomains">Assessment Domains</button>
           </div>
           <div id="school-settings-summary" class="muted" role="status"></div>
-          <div class="school-settings-pane active" data-settings-pane="schoolProfile"><article class="panel"><div class="panel-header"><h3>School Profile</h3></div><form class="admin-form central-settings-form" data-settings-form="schoolProfile"><div class="form-grid"><label><span>School name</span><input name="name" maxlength="160" required></label><label><span>Abbreviation</span><input name="abbreviation" maxlength="40" required></label><label><span>Logo URL or shared upload path</span><input name="logoUrl" maxlength="2048" required></label><label><span>Address</span><input name="address" maxlength="300" required></label><label><span>Phone</span><input name="phone" maxlength="80"></label><label><span>Email</span><input name="email" type="email" maxlength="160"></label><label><span>Motto</span><input name="motto" maxlength="240"></label><label><span>Principal name</span><input name="principalName" maxlength="160"></label><label><span>Principal title</span><input name="principalTitle" maxlength="120"></label></div><div class="form-grid"><label><span>Navy colour</span><input name="navy" type="color"></label><label><span>Accent colour</span><input name="accent" type="color"></label><label><span>Gold colour</span><input name="gold" type="color"></label><label class="check-row"><input name="principalPublic" type="checkbox"><span>Show principal details on public school settings</span></label></div><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button" type="submit">Save School Profile</button><p class="form-status" role="status"></p></form><form id="school-logo-upload-form" class="admin-form"><label><span>Upload school logo using shared content storage</span><input name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label><label><span>Upload reason</span><input name="reason" minlength="4" required></label><button class="button secondary" type="submit">Upload logo</button></form></article></div>
+          <div class="school-settings-pane active" data-settings-pane="schoolProfile"><article class="panel"><div class="panel-header"><h3>School Profile</h3></div><form class="admin-form central-settings-form" data-settings-form="schoolProfile"><div class="form-grid"><label><span>School name</span><input name="name" maxlength="160" required></label><label><span>Abbreviation</span><input name="abbreviation" maxlength="40" required></label><label><span>Logo URL or shared upload path</span><input name="logoUrl" maxlength="2048" required></label><label><span>Address</span><input name="address" maxlength="300" required></label><label><span>Phone</span><input name="phone" maxlength="80"></label><label><span>Email</span><input name="email" type="email" maxlength="160"></label><label><span>Motto</span><input name="motto" maxlength="240"></label><label><span>Principal name</span><input name="principalName" maxlength="160"></label><label><span>Principal title</span><input name="principalTitle" maxlength="120"></label></div><div class="form-grid"><label><span>Navy colour</span><input name="navy" type="color"></label><label><span>Accent colour</span><input name="accent" type="color"></label><label><span>Gold colour</span><input name="gold" type="color"></label><label class="check-row"><input name="principalPublic" type="checkbox"><span>Show principal details on public school settings</span></label></div><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button" type="submit">Save School Profile</button><p class="form-status" role="status"></p></form><form id="school-logo-upload-form" class="admin-form"><label><span>Upload school logo using shared content storage</span><input name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label><label><span>Upload reason</span><input name="reason" minlength="4" required></label><button class="button secondary" type="submit">Upload logo</button></form><section class="admin-form" aria-labelledby="principal-signature-heading"><h4 id="principal-signature-heading">Principal signature</h4><img id="principal-signature-preview" alt="Saved principal signature preview" hidden style="max-width:320px;max-height:120px;object-fit:contain"><p id="principal-signature-empty">No principal signature has been saved.</p><form id="principal-signature-upload-form" class="admin-form"><label><span>Replace signature image</span><input name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button secondary" type="submit">Upload / Replace signature</button></form><form id="principal-signature-remove-form" class="admin-form"><label><span>Removal reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button secondary" type="submit">Remove signature</button></form><p id="principal-signature-status" class="form-status" role="status"></p></section></article></div>
           <div class="school-settings-pane" data-settings-pane="academic"><article class="panel"><div class="panel-header"><h3>Academic Calendar</h3></div><p>Sessions are managed using the existing academic session records.</p><button class="button secondary" type="button" data-open-section="academics">Open session management</button><div id="settings-session-catalog" class="muted"></div><form class="admin-form central-settings-form" data-settings-form="academic"><p>Enter one term calendar per line: session ID, term (FIRST/SECOND/THIRD), start date (YYYY-MM-DD), end date (YYYY-MM-DD).</p><textarea name="calendars" rows="7" aria-label="Term calendar entries"></textarea><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button" type="submit">Save Academic Calendar</button><p class="form-status" role="status"></p></form></article></div>
           <div class="school-settings-pane" data-settings-pane="assessment"><article class="panel"><div class="panel-header"><h3>Assessment Scheme</h3></div><form class="admin-form central-settings-form" data-settings-form="assessment"><div class="form-grid"><label><span>CA1 maximum (stored field cap 10)</span><input name="ca1" type="number" min="1" max="10" required></label><label><span>CA2 maximum</span><input name="ca2" type="number" min="1" max="10" required></label><label><span>CA3 maximum</span><input name="ca3" type="number" min="1" max="10" required></label><label><span>CA4 maximum</span><input name="ca4" type="number" min="1" max="10" required></label><label><span>Examination maximum (stored field cap 60)</span><input name="examinationMaximum" type="number" min="1" max="60" required></label><label><span>Total maximum</span><input name="totalMaximum" type="number" min="1" max="100" required></label></div><label><span>Grade boundaries (one per line: grade, minimum)</span><textarea name="gradeBoundaries" rows="7" required></textarea></label><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button" type="submit">Save Assessment Scheme</button><p class="form-status" role="status"></p></form></article></div>
           <div class="school-settings-pane" data-settings-pane="promotion"><article class="panel"><div class="panel-header"><h3>Promotion Policy</h3></div><form class="admin-form central-settings-form" data-settings-form="promotion"><label><span>Minimum average (%)</span><input name="minimumAverage" type="number" min="0" max="100" step="0.01" required></label><label><span>Subject pass requirements (one per line: subject ID, minimum score)</span><textarea name="subjectRequirements" rows="5"></textarea></label><div id="settings-subject-catalog" class="muted"></div><div class="form-grid"><label class="check-row"><input name="requireReason" type="checkbox"><span>Require a reason for each promotion decision</span></label><label class="check-row"><input name="allowOverride" type="checkbox"><span>Allow reasoned Admin override of ineligible result</span></label></div><label><span>Change reason</span><input name="reason" minlength="4" maxlength="1000" required></label><button class="button" type="submit">Save Promotion Policy</button><p class="form-status" role="status"></p></form></article></div>
@@ -732,7 +732,7 @@
           <div class="result-pane active" data-result-pane="dashboard"><div class="result-grid">
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">PERIODS</span><h3>Sessions and terms</h3></div></div><form id="result-period-form" class="admin-form"><label><span>Session</span><select name="sessionId" required></select></label><label><span>Term</span><select name="term"><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label><button class="button" type="submit">Create result period</button><p class="form-status" id="result-period-status" role="status"></p></form><div id="result-period-list"></div></article>
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">SUBJECTS</span><h3>Subject catalogue</h3></div></div><form id="result-subject-form" class="admin-form"><div class="form-grid"><label><span>Subject name</span><input name="name" maxlength="120" required></label><label><span>Code <small>(optional)</small></span><input name="code" maxlength="40"></label></div><button class="button" type="submit">Add subject</button><p class="form-status" id="result-subject-status" role="status"></p></form><div id="result-subject-list"></div></article>
-            <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS REQUIREMENTS</span><h3>Required subjects</h3></div></div><form id="result-requirements-form" class="admin-form"><label><span>Class</span><select name="classId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label><div id="result-requirements-checks" class="result-checks"></div><button class="button" type="submit">Save requirements</button><p class="form-status" id="result-requirements-status" role="status"></p></form></article>
+            <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS REQUIREMENTS</span><h3>Required subjects</h3></div></div><form id="result-requirements-form" class="admin-form"><label><span>Class</span><select name="classId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label><div id="result-requirements-checks" class="result-checks"></div><div class="form-actions"><button class="button secondary" id="apply-tc1-first-term-curriculum" type="button">Apply approved TC1 First Term curriculum</button><button class="button" type="submit">Save requirements</button></div><p class="form-status" id="result-requirements-status" role="status"></p><button class="button secondary" id="register-required-subjects" type="button">Register required subjects for enrolled students</button><p class="form-status" id="required-registration-status" role="status"></p></form></article>
           </div></div>
           <div class="result-pane" data-result-pane="assignments"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">STAFFING</span><h3>Teaching assignments</h3></div></div><form id="result-assignment-form" class="admin-form result-assignment-form"><div class="form-grid"><label><span>Current staff member</span><select name="staffProfileId" required></select></label><label><span>Class</span><select name="classId" required></select></label><label><span>Subject</span><select name="subjectId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label></div><button class="button" type="submit">Assign teacher</button><p class="form-status" id="result-assignment-status" role="status"></p></form><div id="result-assignment-list"></div></article></div>
           <div class="result-pane" data-result-pane="workspace"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">TEACHER WORKSPACE</span><h3>Assigned classes and score entry</h3></div></div><div class="content-toolbar"><label><span>Assignment</span><select id="teacher-assignment-select"></select></label><label><span>Result period</span><select id="teacher-period-select"></select></label><button class="button secondary" id="teacher-roster-load" type="button">Open roster</button></div><div id="teacher-result-status" class="form-status" role="status"></div><div id="teacher-roster"></div><section class="marksheet-tools"><h4>Offline class marksheet</h4><p>Download official student and registration data, enter scores in Excel, then preview and confirm the completed workbook.</p><div class="content-toolbar"><label><span>Academic session</span><select id="marksheet-session"></select></label><label><span>Class</span><select id="marksheet-class"></select></label><label><span>Term</span><select id="marksheet-term"><option value="">Choose a term</option><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label><button class="button secondary" id="marksheet-download" type="button">Download Excel Marksheet</button></div><form id="marksheet-upload-form" class="admin-form"><label><span>Completed Excel workbook (.xlsx)</span><input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><button class="button secondary" type="submit">Upload Completed Marksheet</button></form><div id="marksheet-status" class="form-status" role="status"></div><div id="marksheet-preview"></div></section></article></div>
@@ -1153,7 +1153,7 @@
 
         <section class="admin-section" id="section-department-activities">
           <div class="section-intro"><div><span class="eyebrow">MEDIA</span><h2>Department Activities &amp; Gallery</h2><p>Upload and publish practical activity photos by department.</p></div></div>
-          <article class="panel"><div class="form-grid"><label><span>Department</span><select id="department-gallery-department"><option value="Computer Department">Computer Department</option><option value="Motor Department">Motor Department</option><option value="Welding Department">Welding Department</option><option value="Electrical Department">Electrical Department</option><option value="Building Department">Building Department</option><option value="Fashion Design Department">Fashion Design Department</option></select></label><label><span>Album filter</span><input id="department-gallery-album-filter" placeholder="All albums"></label></div>
+          <article class="panel"><div class="form-grid"><label><span>Department</span><select id="department-gallery-department"><option value="Building Department">Building Department</option><option value="Computer Department">Computer Department</option><option value="Electrical Department">Electrical Department</option><option value="Fashion Design Department">Fashion Design Department</option><option value="Motor Department">Motor Department</option><option value="Plumbing Department">Plumbing Department</option><option value="Carpentry Department">Carpentry Department</option><option value="Welding Department">Welding Department</option></select></label><label><span>Album filter</span><input id="department-gallery-album-filter" placeholder="All albums"></label></div>
           <form id="department-gallery-form" class="admin-form"><div class="form-grid"><label><span>Title</span><input name="title" required maxlength="180"></label><label><span>Activity date</span><input name="activityDate" type="date" required></label><label><span>Album / category (optional)</span><input name="album" maxlength="120" placeholder="Garment Making practical"></label><label><span>Photographs (JPG, PNG, WebP, max 4 MB each)</span><input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label></div><label><span>Caption</span><textarea name="caption" maxlength="2000" rows="3"></textarea></label><button class="button" type="submit">Upload as drafts</button><p id="department-gallery-status" class="form-status" role="status"></p></form></article>
           <div id="department-gallery-admin-list" class="admin-gallery"></div>
         </section>
@@ -1414,23 +1414,35 @@
             </label>
           </div>
 
+          <h3>Full name and biodata</h3>
           <div class="form-grid three">
             <label>
               <span> First name </span>
 
-              <input name="firstName" id="student-first-name" required />
+              <input name="firstName" id="student-first-name" maxlength="100" required />
             </label>
 
             <label>
               <span> Middle name </span>
 
-              <input name="middleName" id="student-middle-name" />
+              <input name="middleName" id="student-middle-name" maxlength="100" />
             </label>
 
             <label>
               <span> Last name </span>
 
-              <input name="lastName" id="student-last-name" required />
+              <input name="lastName" id="student-last-name" maxlength="100" required />
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span>Date of birth</span>
+              <input name="dateOfBirth" id="student-date-of-birth" type="date" />
+            </label>
+            <label>
+              <span>Gender</span>
+              <input name="gender" id="student-gender" maxlength="40" />
             </label>
           </div>
 
@@ -1438,34 +1450,54 @@
             <label>
               <span> Email </span>
 
-              <input name="email" id="student-email" type="email" />
+              <input name="email" id="student-email" type="email" maxlength="254" />
             </label>
 
             <label>
               <span> Phone </span>
 
-              <input name="phone" id="student-phone" type="tel" />
+              <input name="phone" id="student-phone" type="tel" maxlength="40" />
             </label>
           </div>
 
           <div class="form-grid">
             <label>
-              <span> Gender </span>
-
-              <input name="gender" id="student-gender" />
-            </label>
-
-            <label>
-              <span> Photo URL </span>
-
-              <input name="photoUrl" id="student-photo-url" type="url" />
+              <span>Profile photograph</span>
+              <input name="photo" id="student-edit-photo" type="file" accept="image/jpeg,image/png,image/webp" />
             </label>
           </div>
+          <div id="student-edit-photo-preview" class="student-photo-preview" aria-live="polite"></div>
 
           <label>
             <span> Address </span>
 
-            <textarea name="address" id="student-address" rows="3"></textarea>
+            <textarea name="address" id="student-address" rows="3" maxlength="2000"></textarea>
+          </label>
+
+          <h3>Parent / guardian information</h3>
+          <div class="form-grid">
+            <label>
+              <span>Parent / guardian name</span>
+              <input name="guardianName" id="student-guardian-name" maxlength="160" />
+            </label>
+            <label>
+              <span>Relationship to student</span>
+              <input name="guardianRelationship" id="student-guardian-relationship" maxlength="80" />
+            </label>
+          </div>
+          <div class="form-grid">
+            <label>
+              <span>Parent / guardian phone</span>
+              <input name="guardianPhone" id="student-guardian-phone" type="tel" maxlength="40" />
+            </label>
+            <label>
+              <span>Parent / guardian email</span>
+              <input name="guardianEmail" id="student-guardian-email" type="email" maxlength="254" />
+            </label>
+          </div>
+          <label>
+            <span>Parent / guardian address</span>
+            <textarea name="guardianAddress" id="student-guardian-address" rows="3" maxlength="2000"></textarea>
           </label>
 
           <div class="form-actions">
@@ -1482,7 +1514,7 @@
     </div>
 
     <div class="modal-backdrop hidden" id="student-profile-admin-modal">
-      <div class="modal student-history-modal"><div class="modal-header"><div><span class="panel-kicker">STUDENT RECORD</span><h2 id="student-profile-admin-title">Student profile</h2></div><button class="icon-button" id="close-student-profile-admin" type="button" aria-label="Close profile">×</button></div><div id="student-profile-admin-content"></div></div>
+      <div class="modal student-history-modal"><div class="modal-header"><div><span class="panel-kicker">STUDENT RECORD</span><h2 id="student-profile-admin-title">Student profile</h2></div><div class="modal-actions"><button class="button secondary" id="edit-student-from-profile" type="button" hidden>Edit personal details</button><button class="icon-button" id="close-student-profile-admin" type="button" aria-label="Close profile">×</button></div></div><div id="student-profile-admin-content"></div></div>
     </div>
 
     <!-- =========================================================
@@ -1548,9 +1580,21 @@
 
           <div class="form-grid">
             <label>
+              <span>Date of birth</span>
+              <input name="dateOfBirth" type="date" />
+            </label>
+
+            <label>
+              <span>Gender</span>
+              <input name="gender" maxlength="40" />
+            </label>
+          </div>
+
+          <div class="form-grid">
+            <label>
               <span> Email </span>
 
-              <input name="email" type="email" />
+              <input name="email" type="email" maxlength="254" />
             </label>
 
             <label>
@@ -1559,6 +1603,11 @@
               <input name="phone" type="tel" />
             </label>
           </div>
+
+          <label>
+            <span>Address</span>
+            <textarea name="address" rows="3" maxlength="2000"></textarea>
+          </label>
 
           <!-- =================================================
              STUDENT PHOTOGRAPH
@@ -1764,6 +1813,8 @@
   ========================================================== -->
 
     <script src="js/staff-create-attempt.js"></script>
+    <script src="js/admin-action.js"></script>
+    <script src="js/student-create-attempt.js"></script>
     <script src="js/official-report.js"></script>
     <script src="js/admin.js"></script>
   </body>
