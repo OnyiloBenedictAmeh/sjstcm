@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { registerContentRoutes } from "../server/content-routes.js";
 
 let server, origin, tempRoot;
-const state = { news: [], event: [], department: [], galleryPhoto: [], departmentGalleryPhoto: [], homepageBanner: [], setting: [] };
+const state = { news: [], event: [], department: [], galleryPhoto: [], homepageBanner: [], setting: [] };
 const permissions = { admin: ["ADMIN"], editor: ["CONTENT_VIEW", "CONTENT_MANAGE"], eventer: ["EVENTS_MANAGE"], gallerist: ["GALLERY_MANAGE"], reader: ["CONTENT_VIEW"], none: [] };
 const matches = (row, where = {}) => {
   if (where.AND && !where.AND.every(clause => matches(row, clause))) return false;
@@ -123,57 +123,15 @@ test("general gallery edit preserves its existing image when title and caption a
   }
 });
 
-test("department galleries enforce ownership, permission, upload validation, publication, album filtering, editing, deletion and empty states", async () => {
-  state.department.push({ id: "computer-id", name: "Computer Department" }, { id: "motor-id", name: "Motor Department" });
-  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-  const upload = async (department, title, album, file = image, mime = "image/png") => {
-    const form = new FormData(); form.set("department", department); form.set("title", title); form.set("caption", `${title} caption`); form.set("album", album); form.set("activityDate", "2026-12-20"); form.set("image", new Blob([file], { type: mime }), "activity.png");
-    return call("/api/admin/department-gallery", { user: "gallerist", method: "POST", body: form });
-  };
-  const createdIds = [];
-  try {
-    assert.equal((await call("/api/admin/department-gallery")).status, 401);
-    assert.equal((await call("/api/admin/department-gallery?department=Computer%20Department", { user: "reader" })).status, 403);
-    assert.equal((await upload("Science Department", "No department", "A")).status, 400);
-    assert.equal((await upload("Computer Department", "Wrong bytes", "A", Buffer.from("bad"))).status, 400);
-    const computerResponse = await upload("Computer Department", "Computer activity", "Robotics"); assert.equal(computerResponse.status, 201); const computer = await computerResponse.json(); createdIds.push(computer.id);
-    const motorResponse = await upload("Motor Department", "Motor activity", "Repairs"); assert.equal(motorResponse.status, 201); const motor = await motorResponse.json(); createdIds.push(motor.id);
-    const publicBefore = await call("/api/departments/Computer%20Department/gallery"); const beforeData = await publicBefore.json();
-    assert.equal(beforeData.photos.length, 0, "draft photos are private");
-    assert.equal((await call("/api/departments/Science%20Department/gallery")).status, 404);
-    await call(`/api/admin/department-gallery/${computer.id}/publication`, { user: "gallerist", method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ department: "Computer Department", isPublished: true }) });
-    await call(`/api/admin/department-gallery/${motor.id}/publication`, { user: "gallerist", method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ department: "Motor Department", isPublished: true }) });
-    const scoped = await (await call("/api/departments/Computer%20Department/gallery")).json();
-    assert.deepEqual(scoped.photos.map(row => row.id), [computer.id]);
-    assert.deepEqual(scoped.albums, ["Robotics"]);
-    const filtered = await (await call("/api/departments/Computer%20Department/gallery?album=Other")).json(); assert.equal(filtered.photos.length, 0);
-    const editForm = new FormData(); editForm.set("department", "Computer Department"); editForm.set("title", "Computer edited"); editForm.set("caption", "Updated caption"); editForm.set("album", "Robotics"); editForm.set("activityDate", "2026-12-19");
-    const edited = await call(`/api/admin/department-gallery/${computer.id}`, { user: "gallerist", method: "PUT", body: editForm }); assert.equal(edited.status, 200, await edited.clone().text());
-    assert.equal((await edited.json()).caption, "Updated caption");
-    assert.equal((await call(`/api/admin/department-gallery/${computer.id}?department=Motor%20Department`, { user: "gallerist", method: "DELETE" })).status, 404);
-    assert.equal((await call(`/api/admin/department-gallery/${computer.id}?department=Computer%20Department`, { user: "gallerist", method: "DELETE" })).status, 200);
-    assert.equal((await (await call("/api/departments/Computer%20Department/gallery")).json()).photos.length, 0);
-  } finally {
-    for (const id of createdIds) { const row = state.departmentGalleryPhoto.find(item => item.id === id); if (row) stored.delete(row.imageUrl.split("/").slice(-2).join("/")); }
-    state.departmentGalleryPhoto.length = 0; state.department.length = 0; stored.clear();
-  }
-});
-
-test("authorized gallery managers can upload to all eight official departments even when a directory row was not seeded", async () => {
-  const names = ["Building Department", "Computer Department", "Electrical Department", "Fashion Design Department", "Motor Department", "Plumbing Department", "Carpentry Department", "Welding Department"];
-  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-  for (const department of names) {
-    const form = new FormData();
-    form.set("department", department); form.set("title", `${department} activity`); form.set("activityDate", "2026-12-20");
-    form.set("image", new Blob([png], { type: "image/png" }), "activity.png");
-    const response = await call("/api/admin/department-gallery", { user: "gallerist", method: "POST", body: form });
-    assert.equal(response.status, 201, `${department}: ${await response.clone().text()}`);
-    const photo = await response.json();
-    const linkedDepartment = state.department.find(row => row.id === photo.departmentId);
-    assert.equal(linkedDepartment?.name, department);
-  }
-  assert.deepEqual(state.department.map(row => row.name), names);
-  assert.equal(state.departmentGalleryPhoto.length, names.length);
+test("department activity gallery endpoints are retired while department directory endpoints remain available", async () => {
+  for (const [path, options] of [
+    ["/api/departments/Computer%20Department/gallery", {}],
+    ["/api/admin/department-gallery", { user: "admin" }],
+    ["/api/admin/department-gallery", { user: "gallerist" }],
+    ["/api/admin/department-gallery/photo-1", { user: "gallerist", method: "PUT" }],
+    ["/api/admin/department-gallery/photo-1/publication", { user: "gallerist", method: "PATCH" }],
+    ["/api/admin/department-gallery/photo-1?department=Computer%20Department", { user: "gallerist", method: "DELETE" }]
+  ]) assert.equal((await call(path, options)).status, 404, `${options.method || "GET"} ${path}`);
 });
 
 test("breaking-news public feed filters schedules, sorts priority and exposes only public fields", async () => {
@@ -252,6 +210,30 @@ test("departments validate duplicates, update and preserve appointment history o
   state.department.find(row => row.id === item.id).staffAppointments = 2;
   assert.equal((await call(`/api/admin/departments/${item.id}`, { user: "editor", method: "DELETE" })).status, 409);
   assert.ok(state.department.some(row => row.id === item.id));
+});
+
+test("department main picture uploads, replaces owned storage and preserves existing picture on text edits", async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const create = new FormData(); create.set("name", "Computer Department"); create.set("image", new Blob([png], { type: "image/png" }), "cover.png");
+  const response = await call("/api/admin/departments", { user: "editor", method: "POST", body: create });
+  assert.equal(response.status, 201, await response.clone().text());
+  const department = await response.json();
+  const oldUrl = department.imageUrl;
+  assert.match(oldUrl, /^https:\/\/test\.public\.blob\.vercel-storage\.com\/content\//);
+  const oldKey = oldUrl.split("/").slice(-2).join("/");
+  assert.equal(stored.has(oldKey), true);
+
+  const update = new FormData(); update.set("name", "Computer Department"); update.set("description", "Updated department description");
+  update.set("image", new Blob([png, Buffer.from([4])], { type: "image/png" }), "cover-replacement.png");
+  const replacedResponse = await call(`/api/admin/departments/${department.id}`, { user: "editor", method: "PUT", body: update });
+  assert.equal(replacedResponse.status, 200, await replacedResponse.clone().text());
+  const replaced = await replacedResponse.json();
+  assert.notEqual(replaced.imageUrl, oldUrl);
+  assert.equal(stored.has(oldKey), true, "replacing a cover does not delete an existing stored image");
+  assert.equal(stored.has(replaced.imageUrl.split("/").slice(-2).join("/")), true);
+
+  const textUpdate = await call(`/api/admin/departments/${department.id}`, { user: "editor", method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Computer Department", description: "Text only" }) });
+  assert.equal((await textUpdate.json()).imageUrl, replaced.imageUrl, "text edits retain the current cover image");
 });
 
 test("gallery supports permissioned CRUD, validates image signatures and cleans owned assets only", async () => {

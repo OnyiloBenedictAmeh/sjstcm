@@ -1,4 +1,4 @@
-﻿-- Additive setup only: preserve all legacy class and department rows.
+-- Additive setup only: preserve all legacy class and department rows.
 INSERT INTO "Class" ("id", "name", "createdAt", "updatedAt")
 SELECT 'tc_class_' || lower("name"), "name", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES ('TC1'), ('TC2'), ('TC3')) AS official("name")

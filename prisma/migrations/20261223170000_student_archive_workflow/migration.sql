@@ -15,6 +15,7 @@ CREATE TABLE "StudentArchive" (
 CREATE UNIQUE INDEX "StudentArchive_studentId_key" ON "StudentArchive"("studentId");
 CREATE INDEX "StudentArchive_canonicalStudentId_idx" ON "StudentArchive"("canonicalStudentId");
 ALTER TABLE "StudentArchive" ADD CONSTRAINT "StudentArchive_studentId_fkey" FOREIGN KEY ("studentId") REFERENCES "Student"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "StudentArchive" ADD CONSTRAINT "StudentArchive_canonicalStudentId_fkey" FOREIGN KEY ("canonicalStudentId") REFERENCES "Student"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "StudentArchive" ADD CONSTRAINT "StudentArchive_archivedByUserId_fkey" FOREIGN KEY ("archivedByUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "StudentArchive" ADD CONSTRAINT "StudentArchive_restoredByUserId_fkey" FOREIGN KEY ("restoredByUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 

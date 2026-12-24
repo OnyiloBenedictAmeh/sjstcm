@@ -1,4 +1,4 @@
-﻿-- Preserve create-request identity across network retries without tying the tombstone to a deletable profile.
+-- Preserve create-request identity across network retries without tying the tombstone to a deletable profile.
 CREATE TABLE "StudentCreateRequest" (
     "id" TEXT NOT NULL,
     "actorScope" TEXT NOT NULL,

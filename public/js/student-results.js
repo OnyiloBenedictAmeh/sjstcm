@@ -79,6 +79,17 @@ function renderResults(results) {
     : `Calculated from ${calculation.eligibleCount} complete, present subject${calculation.eligibleCount === 1 ? "" : "s"}.`;
   averageCard.append(averageTitle, averageValue, averageDetails);
   summary.append(averageCard);
+  const position = results.find(result => result.overallPosition != null);
+  if (position) {
+    const positionCard = document.createElement("div");
+    positionCard.className = "term-results-average";
+    const positionTitle = document.createElement("strong");
+    positionTitle.textContent = "Position in Class";
+    const positionValue = document.createElement("span");
+    positionValue.textContent = `${position.overallPositionNumber} / ${position.eligibleClassTotal}`;
+    positionCard.append(positionTitle, positionValue);
+    summary.append(positionCard);
+  }
 
   const policyNote = document.createElement("p");
   policyNote.className = "term-results-policy-note";

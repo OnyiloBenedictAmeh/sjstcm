@@ -24,17 +24,26 @@ export const TC1_FIRST_TERM_SUBJECTS = Object.freeze([
   "Economics"
 ]);
 
+export const TC1_FIRST_TERM_CATALOGUE_ALIASES = Object.freeze({
+  "Bricks (BBC)": "BRICKS/ BLOCKS LAYING AND CONCRETING (BBC)",
+  "Electrical Installation": "ELECTRICAL INSTALLATION AND MAINTENANCE WORKS",
+  "Fashion & Design": "GARMENT MAKING"
+});
+
 export function isTc1Class(className) {
   return typeof className === "string" && /^TC\s*1$/i.test(className.trim());
 }
 
 export function mapExactSubjects(catalogue, requiredNames = TC1_FIRST_TERM_SUBJECTS) {
-  const byName = new Map(catalogue.map(subject => [subject.name.trim().toLocaleLowerCase(), subject]));
-  const mapped = [], missing = [];
+  const mapped = [], missing = [], ambiguous = [];
   for (const name of requiredNames) {
-    const subject = byName.get(name.toLocaleLowerCase());
-    if (subject) mapped.push({ requiredName: name, subject });
-    else missing.push(name);
+    const catalogueName = TC1_FIRST_TERM_CATALOGUE_ALIASES[name] || name;
+    const matches = catalogue.filter(subject => subject?.isActive !== false
+      && typeof subject?.name === "string"
+      && subject.name.trim().toLocaleLowerCase() === catalogueName.toLocaleLowerCase());
+    if (matches.length === 1) mapped.push({ requiredName: name, catalogueName, subject: matches[0] });
+    else if (!matches.length) missing.push(name);
+    else ambiguous.push({ requiredName: name, catalogueName, subjectIds: matches.map(subject => subject.id).filter(Boolean) });
   }
-  return { mapped, missing };
+  return { mapped, missing, ambiguous };
 }

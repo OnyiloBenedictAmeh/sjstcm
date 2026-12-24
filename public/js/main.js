@@ -674,25 +674,6 @@ async function loadDepartments() {
         image.replaceWith(fallback);
       }, { once: true }));
     });
-      const gallery = document.getElementById("department-activity-gallery");
-      const galleryHost = document.getElementById("department-gallery-photos");
-      const albumSelect = document.getElementById("department-gallery-album");
-      async function showDepartmentGallery(name, selectedAlbum = "") {
-        if (!gallery || !galleryHost) return;
-        gallery.hidden = false;
-        document.getElementById("department-gallery-heading").textContent = `${name} Activities & Gallery`;
-        document.getElementById("department-gallery-description").textContent = name === "Fashion Design Department" ? "Garment Making practical activities and department projects." : "Published practical activities and department projects.";
-        galleryHost.innerHTML = '<p>Loading published activities...</p>';
-        try {
-          const result = await api(`/api/departments/${encodeURIComponent(name)}/gallery${selectedAlbum ? `?album=${encodeURIComponent(selectedAlbum)}` : ""}`);
-          if (albumSelect) { albumSelect.innerHTML = '<option value="">All albums</option>' + result.albums.map(album => `<option ${album === selectedAlbum ? "selected" : ""} value="${esc(album)}">${esc(album)}</option>`).join(""); }
-          galleryHost.innerHTML = result.photos.length ? result.photos.map(photo => `<article class="card"><img class="department-card-image" src="${esc(contentImageUrl(photo.imageUrl))}" alt="${esc(photo.title)}" loading="lazy"><div class="department-card-content"><h3>${esc(photo.title)}</h3><p>${esc(photo.caption || "")}</p><small>${esc(formatShortDate(photo.activityDate))}${photo.album ? ` · ${esc(photo.album)}` : ""}</small></div></article>`).join("") : '<div class="empty"><strong>No published activities yet</strong><p>Check back soon for department photos.</p></div>';
-        } catch { galleryHost.innerHTML = '<div class="empty"><strong>Gallery unavailable</strong><p>Please try again later.</p></div>'; }
-      }
-      document.querySelectorAll("[data-department-gallery]").forEach(link => link.addEventListener("click", () => showDepartmentGallery(link.dataset.departmentGallery)));
-      albumSelect?.addEventListener("change", () => { const name = document.getElementById("department-gallery-heading").textContent.replace(" Activities & Gallery", ""); showDepartmentGallery(name, albumSelect.value); });
-
-
   } catch (error) {
 
     console.error(

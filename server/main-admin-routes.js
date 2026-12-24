@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { registerStudentArchiveRoutes } from "./student-archive-routes.js";
 import { findExactStudentNameMatches } from "./student-name-matching.js";
+import { SCHOOL_DEPARTMENTS } from "./school-departments.js";
+import { ensureTc1FirstTermCurriculum } from "./tc1-first-term-curriculum.js";
 
 const ENROLLMENT_STATUSES = new Set(["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"]);
 const STAFF_EMPLOYMENT_STATUSES = new Set(["CURRENT", "FORMER"]);
@@ -128,6 +130,10 @@ function apiError(res, error, label) {
 export function registerMainAdminRoutes(app, prisma, auth, requirePermission, getCurrentPermissions) {
   const viewStudents = [auth, requirePermission("STUDENTS_VIEW")];
   const manageStudents = [auth, requirePermission("STUDENTS_MANAGE")];
+  const continuationAdmin = [auth, (req, res, next) => {
+    if (req.user?.role !== "ADMIN") return res.status(403).json({ error: "Only an Admin can continue a JSS3 student into TC1." });
+    return requirePermission("STUDENTS_MANAGE")(req, res, next);
+  }];
   const viewAcademics = [auth, requirePermission("ACADEMICS_VIEW")];
   const manageAcademics = [auth, requirePermission("ACADEMICS_MANAGE")];
   const viewStaff = [auth, requirePermission("STAFF_VIEW")];
@@ -366,6 +372,77 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     } catch (error) { return apiError(res, error, "STUDENT ENROLLMENT OPTIONS ERROR"); }
   });
 
+  app.get("/api/admin/student-continuations/options", ...continuationAdmin, async (_req, res) => {
+    try {
+      const [classes, sessions, departments] = await Promise.all([
+        prisma.class.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } }),
+        prisma.session.findMany({ select: { id: true, name: true, startDate: true, isCurrent: true }, orderBy: { name: "desc" } }),
+        prisma.department.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } })
+      ]);
+      const jss3Ids = classes.filter(item => item.name.replace(/\s+/g, "").toUpperCase() === "JSS3").map(item => item.id);
+      const enrollments = jss3Ids.length ? await prisma.enrollment.findMany({
+        where: { classId: { in: jss3Ids }, status: { not: "WITHDRAWN" } },
+        include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } }, class: { select: { id: true, name: true } }, session: { select: { id: true, name: true } } },
+        orderBy: [{ createdAt: "desc" }]
+      }) : [];
+      const candidates = [...new Map(enrollments.filter(row => row.student.status === "ACTIVE").map(row => [row.student.id, { student: row.student, sourceEnrollmentId: row.id, sourceClass: row.class, sourceSession: row.session }])).values()];
+      return res.json({ students: candidates, sessions, departments: departments.filter(item => SCHOOL_DEPARTMENTS.includes(item.name)) });
+    } catch (error) { return apiError(res, error, "STUDENT CONTINUATION OPTIONS ERROR"); }
+  });
+
+  app.post("/api/admin/student-continuations", ...continuationAdmin, async (req, res) => {
+    const studentId = clean(req.body?.studentId), sessionId = clean(req.body?.sessionId), departmentId = clean(req.body?.departmentId);
+    const transitionDateText = req.body?.transitionDate, reason = clean(req.body?.reason);
+    const parsedTransitionDate = typeof transitionDateText === "string" && /^\d{4}-\d{2}-\d{2}$/.test(transitionDateText) ? new Date(`${transitionDateText}T00:00:00.000Z`) : null;
+    const transitionDate = parsedTransitionDate && Number.isFinite(parsedTransitionDate.getTime()) && parsedTransitionDate.toISOString().slice(0, 10) === transitionDateText ? parsedTransitionDate : null;
+    if (!studentId || !sessionId || !departmentId || !transitionDate || reason.length < 4 || reason.length > 1000) {
+      return bad(res, "Choose a JSS3 student, destination session and department; enter a valid continuation date and a reason between 4 and 1000 characters.");
+    }
+    try {
+      const [student, classes, session, department] = await Promise.all([
+        prisma.student.findUnique({ where: { id: studentId }, select: { id: true, studentId: true, status: true } }),
+        prisma.class.findMany({ select: { id: true, name: true } }),
+        prisma.session.findUnique({ where: { id: sessionId }, select: { id: true, name: true, startDate: true } }),
+        prisma.department.findUnique({ where: { id: departmentId }, select: { id: true, name: true } })
+      ]);
+      if (!student || !session || !department) return res.status(404).json({ error: "Student, destination session, or department was not found." });
+      if (student.status !== "ACTIVE") return res.status(409).json({ error: "Only active student profiles can be continued into TC1." });
+      if (!SCHOOL_DEPARTMENTS.includes(department.name)) return bad(res, "Choose one of the approved technical departments.");
+      const jss3Ids = classes.filter(item => item.name.replace(/\s+/g, "").toUpperCase() === "JSS3").map(item => item.id);
+      const tc1 = classes.find(item => item.name.replace(/\s+/g, "").toUpperCase() === "TC1");
+      if (!jss3Ids.length || !tc1) return res.status(409).json({ error: "The JSS3 and TC1 classes must exist before continuation." });
+      const outcome = await prisma.$transaction(async tx => {
+        const lockKey = `student-continuation:${student.id}:${session.id}`;
+        if (tx.$queryRaw) await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        const sourceRows = await tx.enrollment.findMany({ where: { studentId: student.id, classId: { in: jss3Ids }, status: { not: "WITHDRAWN" } }, include: { class: true, session: true }, orderBy: { createdAt: "desc" } });
+        const source = sourceRows[0];
+        if (!source) throw Object.assign(new Error("This student does not have an eligible JSS3 enrollment."), { code: "SOURCE_NOT_FOUND" });
+        if (source.sessionId === session.id) throw Object.assign(new Error("The TC1 destination must be a different academic session from the JSS3 enrollment."), { code: "SAME_SESSION" });
+        const continuations = await tx.studentContinuation.findMany({ where: { studentId: student.id }, include: { targetEnrollment: true } });
+        const existingContinuation = continuations.find(row => row.targetEnrollment?.sessionId === session.id);
+        if (existingContinuation) {
+          const exactReplay = existingContinuation.departmentId === department.id
+            && new Date(existingContinuation.transitionDate).toISOString().slice(0, 10) === transitionDateText
+            && existingContinuation.reason === reason
+            && existingContinuation.targetEnrollment?.classId === tc1.id
+            && existingContinuation.targetEnrollment?.status === "ENROLLED";
+          if (!exactReplay) throw Object.assign(new Error("A continuation already exists for this student and destination session with different details."), { code: "CONTINUATION_CONFLICT" });
+          return { replay: true, continuation: existingContinuation, enrollment: existingContinuation.targetEnrollment };
+        }
+        const destinationEnrollments = await tx.enrollment.findMany({ where: { studentId: student.id, sessionId: session.id } });
+        if (destinationEnrollments.length) throw Object.assign(new Error("This student already has an enrollment in the destination session."), { code: "ENROLLMENT_CONFLICT" });
+        const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: tc1.id, sessionId: session.id, status: "ENROLLED" } });
+        const continuation = await tx.studentContinuation.create({ data: { studentId: student.id, sourceEnrollmentId: source.id, targetEnrollmentId: enrollment.id, departmentId: department.id, transitionDate, reason, authorizedByUserId: req.user.sub }, include: { student: { select: { studentId: true } }, sourceEnrollment: { include: { class: true, session: true } }, targetEnrollment: { include: { class: true, session: true } }, department: true, authorizedBy: { select: { id: true } } } });
+        return { replay: false, continuation, enrollment };
+      }, { isolationLevel: "Serializable" });
+      return res.status(outcome.replay ? 200 : 201).json({ ...outcome, studentId: student.studentId, departmentPending: true });
+    } catch (error) {
+      if (["SOURCE_NOT_FOUND", "SAME_SESSION", "CONTINUATION_CONFLICT", "ENROLLMENT_CONFLICT"].includes(error?.code)) return res.status(409).json({ error: error.message });
+      if (error?.code === "P2002" || error?.code === "P2034") return res.status(409).json({ error: "A conflicting enrollment or continuation already exists. Refresh the record before retrying." });
+      return apiError(res, error, "STUDENT CONTINUATION ERROR");
+    }
+  });
+
   app.get("/api/admin/students/:id", ...viewStudents, async (req, res) => {
     try {
       const student = await prisma.student.findUnique({
@@ -516,12 +593,16 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
       }
       const saved = await prisma.$transaction(async tx => {
         if (data.isCurrent) await tx.session.updateMany({ where: { isCurrent: true, ...(update ? { id: { not: req.params.id } } : {}) }, data: { isCurrent: false } });
-        return update
-          ? tx.session.update({ where: { id: req.params.id }, data })
-          : tx.session.create({ data });
+        if (update) return tx.session.update({ where: { id: req.params.id }, data });
+        const created = await tx.session.create({ data });
+        await ensureTc1FirstTermCurriculum(tx, created.id);
+        return created;
       }, { isolationLevel: "Serializable" });
       return res.status(update ? 200 : 201).json(saved);
-    } catch (error) { return apiError(res, error, "ADMIN SESSION SAVE ERROR"); }
+    } catch (error) {
+      if (error?.code === "TC1_CURRICULUM_INVALID") return res.status(409).json({ error: error.message, code: error.code, missingSubjects: error.missingSubjects || [], ambiguousSubjects: error.ambiguousSubjects || [] });
+      return apiError(res, error, "ADMIN SESSION SAVE ERROR");
+    }
   }
   app.post("/api/admin/sessions", ...manageAcademics, (req, res) => saveSession(req, res, false));
   app.put("/api/admin/sessions/:id", ...manageAcademics, (req, res) => saveSession(req, res, true));

@@ -173,6 +173,8 @@ model User {
   staffReviews StaffReview[] @relation("StaffReviewReviewer")
   createdArchiveItems HistoricalArchiveItem[]
   resultReviews ResultReview[]
+  tc1CurriculumAvailabilityUpdates Tc1CurriculumSubjectAvailability[] @relation("Tc1CurriculumAvailabilityUpdater")
+  tc1CurriculumAvailabilityAudits Tc1CurriculumSubjectAvailabilityAudit[] @relation("Tc1CurriculumAvailabilityAuditActor")
   classResultPublications ClassResultPublication[]
   teachingAssignmentAudits TeachingAssignmentAudit[]
   resultSubjectExemptions ResultSubjectExemption[]
@@ -256,6 +258,7 @@ model Student {
   updatedAt      DateTime      @updatedAt
   profileAudit   StudentProfileAudit[]
   duplicateArchive StudentArchive?
+  canonicalDuplicateArchives StudentArchive[] @relation("StudentArchiveCanonical")
   archiveAudit StudentArchiveAudit[]
   duplicateOverrideAudits StudentDuplicateOverrideAudit[]
 }
@@ -273,6 +276,7 @@ model StudentArchive {
   restoredByUserId   String?
   restoreReason      String?
   student            Student       @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  canonicalStudent   Student       @relation("StudentArchiveCanonical", fields: [canonicalStudentId], references: [id], onDelete: Restrict)
   archivedBy         User          @relation("StudentArchiveCreator", fields: [archivedByUserId], references: [id], onDelete: Restrict)
   restoredBy         User?         @relation("StudentArchiveRestorer", fields: [restoredByUserId], references: [id], onDelete: Restrict)
 
@@ -315,7 +319,7 @@ model StudentProfileAudit {
   actorUserId  String
   changes      Json
   createdAt    DateTime @default(now())
-  student      Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student      Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
   actor        User     @relation("StudentProfileAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
 
   @@index([studentId, createdAt])
@@ -359,6 +363,8 @@ model Session {
   resultSubmissions ResultSubmission[]
   marksheetImports MarksheetImport[]
   resultSubjectRequirements ClassSubjectRequirement[]
+  tc1CurriculumAvailabilities Tc1CurriculumSubjectAvailability[]
+  tc1CurriculumAvailabilityAudits Tc1CurriculumSubjectAvailabilityAudit[]
   formMasterAssignments FormMasterAssignment[]
   pendingStudentRegistrations PendingStudentRegistration[]
   resultCardPayments ResultCardPayment[]
@@ -666,6 +672,8 @@ model Subject {
   results     StudentSubjectResult[]
   subjectRequirements ClassSubjectRequirement[]
   studentRegistrations StudentSubjectRegistration[] @relation("SubjectStudentRegistrations")
+  tc1CurriculumAvailabilities Tc1CurriculumSubjectAvailability[]
+  tc1CurriculumAvailabilityAudits Tc1CurriculumSubjectAvailabilityAudit[]
 }
 
 model TeachingAssignment {
@@ -711,6 +719,40 @@ model ClassSubjectRequirement {
   @@index([sessionId, classId])
   @@index([classId, sessionId, term])
   @@index([departmentId])
+}
+
+model Tc1CurriculumSubjectAvailability {
+  id                String   @id @default(cuid())
+  sessionId         String
+  subjectId         String
+  isOffered         Boolean  @default(true)
+  updatedByUserId   String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  session           Session  @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  subject           Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  updatedBy         User     @relation("Tc1CurriculumAvailabilityUpdater", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, subjectId])
+  @@index([sessionId, isOffered])
+}
+
+model Tc1CurriculumSubjectAvailabilityAudit {
+  id                String   @id @default(cuid())
+  requestId         String   @unique @db.VarChar(36)
+  sessionId         String
+  subjectId         String
+  previousIsOffered Boolean
+  newIsOffered      Boolean
+  reason            String
+  actorUserId       String
+  createdAt         DateTime @default(now())
+  session           Session  @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  subject           Subject  @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  actor             User     @relation("Tc1CurriculumAvailabilityAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, subjectId, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model ResultPeriod {
@@ -1212,23 +1254,6 @@ model GalleryPhoto {
   createdAt DateTime @default(now())
 }
 
-model DepartmentGalleryPhoto {
-  id           String     @id @default(cuid())
-  departmentId String
-  title        String
-  caption      String?
-  imageUrl     String
-  activityDate DateTime
-  album        String?
-  isPublished  Boolean    @default(false)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-  department   Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-
-  @@index([departmentId, isPublished, activityDate])
-  @@index([departmentId, album])
-}
-
 model Department {
   id          String   @id @default(cuid())
   name        String   @unique
@@ -1242,7 +1267,6 @@ model Department {
   studentContinuations StudentContinuation[]
   previousDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("PreviousAssignedDepartment")
   newDepartmentAssignments StudentDepartmentAssignmentAudit[] @relation("NewAssignedDepartment")
-  galleryPhotos DepartmentGalleryPhoto[]
 }
 
 model Message {

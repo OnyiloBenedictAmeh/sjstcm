@@ -121,11 +121,6 @@
           <span>Gallery</span>
         </button>
 
-        <button class="admin-nav-item" data-section="department-activities" type="button" id="department-activities-nav-item" hidden>
-          <span class="nav-icon"><i class="bx bx-images" aria-hidden="true"></i></span>
-          <span>Department Activities &amp; Gallery</span>
-        </button>
-
         <button class="admin-nav-item" data-section="departments" type="button">
           <span class="nav-icon"><i class="bx bx-building" aria-hidden="true"></i></span>
           <span>Departments</span>
@@ -409,6 +404,19 @@
             <p class="muted">Creates accounts only for students without a linked account. Permanent Student IDs are used as usernames.</p>
             <div class="content-toolbar"><label><span>Class</span><select id="bulk-account-class"></select></label><label><span>Academic session</span><select id="bulk-account-session"></select></label><button class="button secondary" type="button" id="bulk-provision-student-accounts">Provision missing accounts</button></div>
             <p id="bulk-account-status" class="form-status" role="status"></p>
+          </article>
+
+          <article class="panel" id="student-continuation-panel" hidden>
+            <div class="panel-header"><div><span class="panel-kicker">TECHNICAL COLLEGE ENTRY</span><h3>Continue a JSS3 student into TC1</h3></div></div>
+            <p class="muted">This creates a TC1 enrollment for the same student account and keeps all earlier enrollments, results and academic history. TC1 First Term department assignment remains pending under the approved Department Pending arrangement.</p>
+            <form id="student-continuation-form" class="admin-form">
+              <label><span>Existing JSS3 student</span><select name="studentId" required><option value="">Loading JSS3 students…</option></select></label>
+              <div class="form-grid"><label><span>Destination academic session</span><select name="sessionId" required><option value="">Choose a session</option></select></label><label><span>Department</span><select name="departmentId" required><option value="">Choose a department</option></select></label></div>
+              <label><span>Continuation date</span><input name="transitionDate" type="date" required></label>
+              <label><span>Reason</span><textarea name="reason" minlength="4" maxlength="1000" required></textarea></label>
+              <button class="button" type="submit">Continue student into TC1</button>
+              <p id="student-continuation-status" class="form-status" role="status" aria-live="polite"></p>
+            </form>
           </article>
 
           <article class="panel">
@@ -732,7 +740,7 @@
           <div class="result-pane active" data-result-pane="dashboard"><div class="result-grid">
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">PERIODS</span><h3>Sessions and terms</h3></div></div><form id="result-period-form" class="admin-form"><label><span>Session</span><select name="sessionId" required></select></label><label><span>Term</span><select name="term"><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label><button class="button" type="submit">Create result period</button><p class="form-status" id="result-period-status" role="status"></p></form><div id="result-period-list"></div></article>
             <article class="panel"><div class="panel-header"><div><span class="panel-kicker">SUBJECTS</span><h3>Subject catalogue</h3></div></div><form id="result-subject-form" class="admin-form"><div class="form-grid"><label><span>Subject name</span><input name="name" maxlength="120" required></label><label><span>Code <small>(optional)</small></span><input name="code" maxlength="40"></label></div><button class="button" type="submit">Add subject</button><p class="form-status" id="result-subject-status" role="status"></p></form><div id="result-subject-list"></div></article>
-            <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS REQUIREMENTS</span><h3>Required subjects</h3></div></div><form id="result-requirements-form" class="admin-form"><label><span>Class</span><select name="classId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label><div id="result-requirements-checks" class="result-checks"></div><div class="form-actions"><button class="button secondary" id="apply-tc1-first-term-curriculum" type="button">Apply approved TC1 First Term curriculum</button><button class="button" type="submit">Save requirements</button></div><p class="form-status" id="result-requirements-status" role="status"></p><button class="button secondary" id="register-required-subjects" type="button">Register required subjects for enrolled students</button><p class="form-status" id="required-registration-status" role="status"></p></form></article>
+          <article class="panel"><div class="panel-header"><div><span class="panel-kicker">CLASS REQUIREMENTS</span><h3>Required subjects</h3></div></div><form id="result-requirements-form" class="admin-form"><label><span>Class</span><select name="classId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label><div id="result-requirements-checks" class="result-checks"></div><div class="form-actions"><button class="button secondary" id="apply-tc1-first-term-curriculum" type="button">Apply approved TC1 First Term curriculum</button><button class="button" type="submit">Save requirements</button></div><p class="form-status" id="result-requirements-status" role="status"></p><button class="button secondary" id="register-required-subjects" type="button">Register required subjects for enrolled students</button><p class="form-status" id="required-registration-status" role="status"></p></form><section id="tc1-curriculum-availability-panel" hidden><h3>TC1 First Term subject availability</h3><p>Mark a curriculum subject unavailable before registrations or marks exist. Every change requires a reason and is recorded in the audit history.</p><div id="tc1-curriculum-availability-list"></div><p class="form-status" id="tc1-curriculum-availability-status" role="status" aria-live="polite"></p></section></article>
           </div></div>
           <div class="result-pane" data-result-pane="assignments"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">STAFFING</span><h3>Teaching assignments</h3></div></div><form id="result-assignment-form" class="admin-form result-assignment-form"><div class="form-grid"><label><span>Current staff member</span><select name="staffProfileId" required></select></label><label><span>Class</span><select name="classId" required></select></label><label><span>Subject</span><select name="subjectId" required></select></label><label><span>Session</span><select name="sessionId" required></select></label></div><button class="button" type="submit">Assign teacher</button><p class="form-status" id="result-assignment-status" role="status"></p></form><div id="result-assignment-list"></div></article></div>
           <div class="result-pane" data-result-pane="workspace"><article class="panel"><div class="panel-header"><div><span class="panel-kicker">TEACHER WORKSPACE</span><h3>Assigned classes and score entry</h3></div></div><div class="content-toolbar"><label><span>Assignment</span><select id="teacher-assignment-select"></select></label><label><span>Result period</span><select id="teacher-period-select"></select></label><button class="button secondary" id="teacher-roster-load" type="button">Open roster</button></div><div id="teacher-result-status" class="form-status" role="status"></div><div id="teacher-roster"></div><section class="marksheet-tools"><h4>Offline class marksheet</h4><p>Download official student and registration data, enter scores in Excel, then preview and confirm the completed workbook.</p><div class="content-toolbar"><label><span>Academic session</span><select id="marksheet-session"></select></label><label><span>Class</span><select id="marksheet-class"></select></label><label><span>Term</span><select id="marksheet-term"><option value="">Choose a term</option><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select></label><button class="button secondary" id="marksheet-download" type="button">Download Excel Marksheet</button></div><form id="marksheet-upload-form" class="admin-form"><label><span>Completed Excel workbook (.xlsx)</span><input type="file" name="workbook" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><button class="button secondary" type="submit">Upload Completed Marksheet</button></form><div id="marksheet-status" class="form-status" role="status"></div><div id="marksheet-preview"></div></section></article></div>
@@ -1145,17 +1153,6 @@
               <div class="list-loading">Loading events...</div>
             </div>
           </article>
-        </section>
-
-        <!-- =====================================================
-           GALLERY
-      ====================================================== -->
-
-        <section class="admin-section" id="section-department-activities">
-          <div class="section-intro"><div><span class="eyebrow">MEDIA</span><h2>Department Activities &amp; Gallery</h2><p>Upload and publish practical activity photos by department.</p></div></div>
-          <article class="panel"><div class="form-grid"><label><span>Department</span><select id="department-gallery-department"><option value="Building Department">Building Department</option><option value="Computer Department">Computer Department</option><option value="Electrical Department">Electrical Department</option><option value="Fashion Design Department">Fashion Design Department</option><option value="Motor Department">Motor Department</option><option value="Plumbing Department">Plumbing Department</option><option value="Carpentry Department">Carpentry Department</option><option value="Welding Department">Welding Department</option></select></label><label><span>Album filter</span><input id="department-gallery-album-filter" placeholder="All albums"></label></div>
-          <form id="department-gallery-form" class="admin-form"><div class="form-grid"><label><span>Title</span><input name="title" required maxlength="180"></label><label><span>Activity date</span><input name="activityDate" type="date" required></label><label><span>Album / category (optional)</span><input name="album" maxlength="120" placeholder="Garment Making practical"></label><label><span>Photographs (JPG, PNG, WebP, max 4 MB each)</span><input name="images" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label></div><label><span>Caption</span><textarea name="caption" maxlength="2000" rows="3"></textarea></label><button class="button" type="submit">Upload as drafts</button><p id="department-gallery-status" class="form-status" role="status"></p></form></article>
-          <div id="department-gallery-admin-list" class="admin-gallery"></div>
         </section>
 
         <section class="admin-section" id="section-gallery">

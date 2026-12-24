@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
 import { defaultSchoolSettings } from "../server/central-settings.js";
 
-const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], requirements: [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }], notOfferedSubjectIds: [], className: "JSS 1", settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
 let server, origin;
 const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
 const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
@@ -14,8 +14,8 @@ const prisma = {
   $transaction: async callback => callback(prisma),
   staffProfile: { findUnique: async () => ({ employmentStatus: state.staffStatus }) },
   student: {
-    findFirst: async ({ where }) => (where.OR ? (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null) : where.studentId === state.studentCode ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: "JSS 1" } }] } : null),
-    findUnique: async ({ where }) => where.userId === "student-user" ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: "JSS 1" } }] } : null
+    findFirst: async ({ where }) => (where.OR ? (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null) : where.studentId === state.studentCode ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: state.className } }] } : null),
+    findUnique: async ({ where }) => where.userId === "student-user" ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: state.className } }] } : null
   },
   session: { findUnique: async ({ where }) => [state.sessionId, "session-2"].includes(where.id) ? { id: where.id, name: where.id === state.sessionId ? "2026/2027" : "2027/2028" } : null },
   resultCardSettings: {
@@ -37,11 +37,13 @@ const prisma = {
   promotionPolicy: { upsert: async args => { state.promotionPolicyQuery = args; return { id: "default", minimumAverage: 45, subjectRequirements: [] }; }, update: async ({data}) => ({id:"default",...data}), findUnique: async () => ({id:"default",minimumAverage:state.central.promotion.minimumAverage,subjectRequirements:state.central.promotion.subjectRequirements}) },
   promotionSubjectRequirement: { deleteMany: async () => ({count:0}), create: async ({data}) => data },
   promotionPolicyAudit: { create: async ({data}) => data },
-  classSubjectRequirement: { findMany: async () => [{ subjectId: "math", subject: { id: "math", name: "Math" } }] },
+  classSubjectRequirement: { findMany: async () => structuredClone(state.requirements) },
+  tc1CurriculumSubjectAvailability: { findMany: async ({ where }) => state.notOfferedSubjectIds.filter(subjectId => where.subjectId.in.includes(subjectId)).map(subjectId => ({ subjectId })) },
   subject: { findMany: async ({where}) => [{id:"math"}].filter(row => !where?.id?.in || where.id.in.includes(row.id)) },
   resultSubmission: { findMany: async () => [{ results: [{ studentId: state.studentId, subjectId: "math", attendance: "PRESENT", totalScore: 70 }] }] },
-  class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? "JSS 1" : "JSS 2" }) },
+  class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? state.className : "JSS 2" }) },
   enrollment: {
+    findMany: async () => state.enrollments.map(row => ({ ...row, student: { id: row.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", status: "ACTIVE" } })),
     findUnique: async ({ where }) => { const row = state.enrollments.find(item => item.id === where.id); return row ? { ...row, student: { id: row.studentId }, class: { id: row.classId }, session: { id: row.sessionId } } : null; },
     create: async ({ data }) => { const row = { id: `enrollment-${state.enrollments.length + 1}`, ...data }; state.enrollments.push(row); return row; },
     update: async ({ where, data }) => Object.assign(state.enrollments.find(item => item.id === where.id), data)
@@ -60,7 +62,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
-beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
+beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.className = "JSS 1"; state.requirements = [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }]; state.notOfferedSubjectIds = []; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
 
 function request(path, { role = "STAFF", user = "staff-1", permissions = "BURSARY_PAYMENTS_MANAGE", method = "GET", body, headers = {} } = {}) {
   return fetch(`${origin}${path}`, { method, headers: { ...(role ? { "x-role": role } : {}), "x-user": user, "x-permissions": permissions, ...(body ? { "content-type": "application/json" } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -151,6 +153,28 @@ test("official result card is identity-scoped and payment scope is enforced serv
   const card = await response.json();
   assert.equal(card.student.studentId, "ST-100");
   assert.equal(card.results[0].totalScore, 82);
+});
+
+test("Not Offered TC1 First Term subjects are omitted from official cards and promotion requirements", async () => {
+  state.className = "TC1";
+  state.settings.paymentRequired = false;
+  state.requirements = [
+    { subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } },
+    { subjectId: "english", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "english", name: "English" } }
+  ];
+  state.notOfferedSubjectIds = ["english"];
+
+  const cardResponse = await request("/api/student/results/card?sessionId=session-1&term=FIRST", { role: "STUDENT", user: "student-user", permissions: "" });
+  assert.equal(cardResponse.status, 200);
+  const card = await cardResponse.json();
+  assert.deepEqual(card.results.map(row => row.subject), ["Math"]);
+
+  const promotionResponse = await request("/api/admin/promotions/candidates?resultPeriodId=period-1&classId=class-1", { role: "ADMIN", permissions: "" });
+  assert.equal(promotionResponse.status, 200);
+  const [candidate] = await promotionResponse.json();
+  assert.equal(candidate.eligibility, "ELIGIBLE");
+  assert.equal(candidate.average, 70);
+  assert.deepEqual(candidate.missingSubjectIds, []);
 });
 
 test("official card uses its result-period template snapshot without bypassing payment authorization",async()=>{

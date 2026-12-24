@@ -4,9 +4,9 @@ import express from "express";
 import { createServer } from "node:http";
 import { registerResultRoutes } from "../server/result-routes.js";
 import ExcelJS from "exceljs";
-import { TC1_FIRST_TERM_SUBJECTS } from "../server/technical-curriculum.js";
+import { TC1_FIRST_TERM_CATALOGUE_ALIASES, TC1_FIRST_TERM_SUBJECTS } from "../server/technical-curriculum.js";
 
-const names = ["subject", "classSubjectRequirement", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student", "studentSubjectRegistration", "studentSubjectRegistrationAudit", "department", "marksheetImport"];
+const names = ["subject", "classSubjectRequirement", "tc1CurriculumSubjectAvailability", "class", "session", "staffProfile", "teachingAssignment", "teachingAssignmentAudit", "resultPeriod", "schoolSettingsVersion", "resultSubjectExemption", "resultSubmission", "enrollment", "studentSubjectResult", "resultReview", "classResultPublication", "student", "studentSubjectRegistration", "studentSubjectRegistrationAudit", "department", "marksheetImport"];
 const db = Object.fromEntries(names.map(name => [name, []]));
 let server, origin;
 
@@ -185,7 +185,7 @@ test("result configuration requires Admin authorization and stores class/session
 test("Department Pending TC1 students can be registered for each compulsory First Term subject exactly once", async () => {
   db.class[0].name = "TC1";
   const subjects = [];
-  for (const name of TC1_FIRST_TERM_SUBJECTS) subjects.push(await createSubject(name));
+  for (const name of TC1_FIRST_TERM_SUBJECTS) subjects.push(await createSubject(TC1_FIRST_TERM_CATALOGUE_ALIASES[name] || name));
   await createPeriod();
   const preset = await call("/api/admin/results/classes/class1/curriculum/tc1-first-term", "admin", "POST", { sessionId: "session1" });
   assert.equal(preset.status, 200, await preset.clone().text());
@@ -578,13 +578,13 @@ function marksheetColumnMap(workbook) {
   const values = workbook.getWorksheet("_Metadata").getSheetValues();
   return JSON.parse(values.find(row => row?.[1] === "columns")[2]);
 }
-async function uploadMarksheet(workbook, user = "admin") {
-  const buffer = Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
+async function uploadMarksheet(workbook, user = "admin", uploadedBytes = null) {
+  const buffer = uploadedBytes || Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
   form.append("workbook", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "completed.xlsx");
   return fetch(`${origin}/api/teacher/results/marksheet/preview`, { method: "POST", headers: { "x-user": user }, body: form });
 }
-async function confirmMarksheet(preview, workbook, user = "admin", token = preview.previewToken) {
-  const buffer = Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
+async function confirmMarksheet(preview, workbook, user = "admin", token = preview.previewToken, uploadedBytes = null) {
+  const buffer = uploadedBytes || Buffer.from(await workbook.xlsx.writeBuffer()), form = new FormData();
   form.append("workbook", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "completed.xlsx");
   return fetch(`${origin}/api/teacher/results/marksheet/confirm`, { method: "POST", headers: { "x-user": user, "x-marksheet-preview-token": token }, body: form });
 }
@@ -608,17 +608,18 @@ test("Excel marksheet uses official identities, registered subject combinations,
     sheet.getRow(rowNo).getCell(column.firstCol + 4).value = "malicious subtotal";
     sheet.getRow(rowNo).getCell(column.firstCol + 6).value = 999;
   }
-  const previewResponse = await uploadMarksheet(workbook), preview = await json(previewResponse);
+  const uploadedBytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const previewResponse = await uploadMarksheet(workbook, "admin", uploadedBytes), preview = await json(previewResponse);
   assert.equal(previewResponse.status, 200, JSON.stringify(preview)); assert.equal(preview.canConfirm, true); assert.equal(preview.accepted.length, 2);
   const mathPreview = preview.accepted[0].subjects.find(subject => subject.subjectId === math.id);
   assert.equal(mathPreview.caTotal, 32); assert.equal(mathPreview.total, 82, "uploaded formula totals are ignored");
-  const confirmed = await confirmMarksheet(preview, workbook);
+  const confirmed = await confirmMarksheet(preview, workbook, "admin", preview.previewToken, uploadedBytes);
   assert.equal(confirmed.status, 201); assert.equal(db.studentSubjectResult.length, 3);
   assert.equal(db.studentSubjectResult[0].totalScore, 82); assert.equal(db.studentSubjectResult[0].submissionId, "resultSubmission-1");
   assert.ok(db.studentSubjectResult.every(row => db.resultSubmission.find(submission => submission.id === row.submissionId)?.status === "DRAFT"));
   assert.equal(db.marksheetImport.length, 1); assert.equal(db.marksheetImport[0].actorUserId, "admin");
-  assert.equal((await confirmMarksheet(preview, workbook)).status, 409, "a replayed signed token cannot import the same workbook twice");
-  assert.equal((await uploadMarksheet(workbook)).status, 409, "duplicate workbook hash is rejected");
+  assert.equal((await confirmMarksheet(preview, workbook, "admin", preview.previewToken, uploadedBytes)).status, 409, "a replayed signed token cannot import the same workbook twice");
+  assert.equal((await uploadMarksheet(workbook, "admin", uploadedBytes)).status, 409, "duplicate workbook hash is rejected for the exact uploaded file");
   assert.ok(period.id);
 });
 

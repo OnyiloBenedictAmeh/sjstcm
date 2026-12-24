@@ -5,11 +5,12 @@ import { createServer } from "node:http";
 import ExcelJS from "exceljs";
 import { parseStudentCsv, parseStudentWorkbook, registerFormMasterRoutes } from "../server/form-master-routes.js";
 
-const tables = ["staffProfile", "formMasterAssignment", "class", "session", "student", "enrollment", "pendingStudentRegistration"];
+const tables = ["staffProfile", "formMasterAssignment", "class", "session", "student", "enrollment", "pendingStudentRegistration", "studentDuplicateOverrideAudit"];
 const db = Object.fromEntries(tables.map(name => [name, []]));
 const users = { admin: "ADMIN", fm: "STAFF", other: "STAFF", revoked: "STAFF", former: "STAFF", student: "STUDENT" };
 const grants = { fm: ["FORM_CLASS_MANAGE"], other: ["FORM_CLASS_MANAGE"], former: ["FORM_CLASS_MANAGE"], revoked: [] };
 let server, origin;
+let transactionQueue = Promise.resolve();
 
 function matches(row, where = {}) {
   return Object.entries(where).every(([key, expected]) => {
@@ -61,8 +62,13 @@ function model(name) {
   };
 }
 const prisma = Object.fromEntries(tables.map(name => [name, model(name)]));
-prisma.$transaction = callback => callback(prisma);
+prisma.$transaction = callback => {
+  const transaction = transactionQueue.then(() => callback(prisma));
+  transactionQueue = transaction.catch(() => {});
+  return transaction;
+};
 prisma.$executeRaw = async () => 0;
+prisma.$queryRaw = async () => [];
 const auth = (req, res, next) => {
   const user = req.get("x-user");
   if (!users[user]) return res.status(401).json({ error: "Authentication required" });
@@ -79,6 +85,7 @@ before(async () => {
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => {
+  transactionQueue = Promise.resolve();
   for (const rows of Object.values(db)) rows.splice(0);
   grants.fm = ["FORM_CLASS_MANAGE"];
   db.class.push({ id: "c1", name: "JSS 1" }, { id: "c2", name: "JSS 2" });
@@ -161,6 +168,42 @@ test("individual Form Master registration creates a new student with an automati
   assert.equal(body.type, "CREATED");
   assert.equal(body.student.studentId, "SJSTCM/0001");
   assert.equal(db.enrollment.find(row => row.studentId === body.student.id).classId, "c1");
+  const retry = await call("/api/form-master/classes/c1/sessions/y1/roster", "fm", "POST", { firstName: "CHIKA", lastName: "EZE", dateOfBirth: "2012-05-06" });
+  assert.equal(retry.status, 409);
+  assert.equal(db.student.filter(row => row.firstName.toLowerCase() === "chika").length, 1);
+});
+
+test("Form Master blocks normalized exact-name duplicates across classes while allowing siblings", async () => {
+  db.student.push({ id: "s3", studentId: "SJ-300", firstName: "  ada", middleName: "Grace", lastName: "OKAFOR  ", status: "ACTIVE" });
+  const duplicate = await call("/api/form-master/classes/c1/sessions/y1/roster", "fm", "POST", { firstName: "ADA", middleName: "Grace", lastName: "Okafor", dateOfBirth: "2015-01-01" });
+  assert.equal(duplicate.status, 409);
+  assert.equal((await duplicate.json()).possibleDuplicates[0].studentId, "SJ-300");
+  const sibling = await call("/api/form-master/classes/c1/sessions/y1/roster", "fm", "POST", { firstName: "Ada", middleName: "Joy", lastName: "Okafor", dateOfBirth: "2015-01-01" });
+  assert.equal(sibling.status, 201);
+  assert.equal(db.student.length, 4);
+});
+
+test("concurrent exact-name Form Master submissions create at most one profile", async () => {
+  const path = "/api/form-master/classes/c1/sessions/y1/roster";
+  const payload = { firstName: "Concurrent", middleName: "Grace", lastName: "Student", dateOfBirth: "2014-01-02" };
+  const responses = await Promise.all([call(path, "fm", "POST", payload), call(path, "fm", "POST", payload)]);
+  assert.deepEqual(responses.map(response => response.status).sort(), [201, 409]);
+  assert.equal(db.student.filter(row => row.firstName === "Concurrent").length, 1);
+});
+
+test("pending approval requires an explicit Admin override and records its reason", async () => {
+  db.student.push({ id: "s3", studentId: "SJ-300", firstName: "Musa", middleName: null, lastName: "Ede", status: "ACTIVE" });
+  db.pendingStudentRegistration.push({ id: "duplicate-request", identityKey: "duplicate", status: "PENDING", firstName: "musa", middleName: "", lastName: " EDE", dateOfBirth: new Date("2013-01-01T00:00:00Z"), classId: "c1", sessionId: "y1" });
+  grants.fm = ["STUDENTS_MANAGE"];
+  const staffDenied = await call("/api/admin/student-registration-requests/duplicate-request/approve", "fm", "POST", { confirmDuplicateOverride: true, duplicateOverrideReason: "Staff has permission" });
+  assert.equal(staffDenied.status, 403);
+  const blocked = await call("/api/admin/student-registration-requests/duplicate-request/approve", "admin", "POST", {});
+  assert.equal(blocked.status, 409);
+  assert.equal(db.student.length, 3);
+  const approved = await call("/api/admin/student-registration-requests/duplicate-request/approve", "admin", "POST", { confirmDuplicateOverride: true, duplicateOverrideReason: "Confirmed separate person" });
+  assert.equal(approved.status, 200);
+  assert.equal(db.student.length, 4);
+  assert.equal(db.studentDuplicateOverrideAudit[0].reason, "Confirmed separate person");
 });
 
 test("preview warns about duplicates and invalid CSV data without silently dropping rows", async () => {

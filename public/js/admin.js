@@ -210,7 +210,6 @@ function getStudentCreateAttempt() {
 }
 
 const permittedAreaDefinitions = [
-  { keys: ["GALLERY_MANAGE"], title: "Department Activities & Gallery", icon: "📸", section: "department-activities" },
   { keys: ["STUDENTS_VIEW", "STUDENTS_MANAGE"], title: "Students", icon: "👨‍🎓", section: "students" },
   { keys: ["STAFF_VIEW", "STAFF_MANAGE"], title: "Staff", icon: "🪪", section: "staff" },
   { keys: ["ACADEMICS_VIEW", "ACADEMICS_MANAGE", "RESULTS_REVIEW"], title: "Academic Records", icon: "📚", section: "academics" },
@@ -512,10 +511,6 @@ const sectionInfo = {
     title: "Gallery"
   },
 
-  "department-activities": {
-    title: "Department Activities & Gallery"
-  },
-
   departments: {
     title: "Departments"
   },
@@ -556,7 +551,6 @@ function openSection(section) {
   }
   if (section === "results" && !alumniCan("ACADEMICS_MANAGE") && !alumniCan("RESULTS_REVIEW") && !(currentUser?.role === "STAFF" && (alumniCan("RESULTS_ENTRY") || alumniCan("BURSARY_PAYMENTS_MANAGE") || alumniCan("RESULT_CARD_SETTINGS_MANAGE")))) { showLockedDoor(); return; }
   if (section === "homepage-banners" && !canManageHomepageBanners()) { showLockedDoor(); return; }
-  if (section === "department-activities" && currentUser?.role !== "ADMIN" && !alumniCan("GALLERY_MANAGE")) { showLockedDoor(); return; }
   if (["news", "departments"].includes(section) && currentUser?.role !== "ADMIN" && !alumniCan("CONTENT_VIEW") && !alumniCan("CONTENT_MANAGE")) { showLockedDoor(); return; }
   if (section === "events" && currentUser?.role !== "ADMIN" && !alumniCan("EVENTS_MANAGE")) { showLockedDoor(); return; }
   if (section === "gallery" && currentUser?.role !== "ADMIN" && !alumniCan("GALLERY_MANAGE")) { showLockedDoor(); return; }
@@ -1120,6 +1114,10 @@ async function loadStudentFormOptions() {
     fill("#class-session-filter", sessions, "Current session");
     fill("#bulk-account-class", classes, "Choose a class");
     fill("#bulk-account-session", sessions, "Choose a session");
+    if (currentUser?.role === "ADMIN") {
+      $("#student-continuation-panel").hidden = false;
+      await loadStudentContinuationOptions();
+    }
 
 
   } catch (error) {
@@ -1131,6 +1129,38 @@ async function loadStudentFormOptions() {
 
   }
 }
+
+async function loadStudentContinuationOptions() {
+  const form = $("#student-continuation-form");
+  if (!form) return;
+  setMessage("#student-continuation-status", "Loading eligible JSS3 students and destination options…", "loading");
+  try {
+    const data = await api("/api/admin/student-continuations/options");
+    const studentSelect = form.elements.studentId, sessionSelect = form.elements.sessionId, departmentSelect = form.elements.departmentId;
+    studentSelect.innerHTML = '<option value="">Choose a JSS3 student</option>' + data.students.map(row => {
+      const student = row.student, name = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ");
+      return `<option value="${escapeHTML(student.id)}">${escapeHTML(name)} · ${escapeHTML(student.studentId)} · ${escapeHTML(row.sourceSession.name)}</option>`;
+    }).join("");
+    sessionSelect.innerHTML = '<option value="">Choose a destination session</option>' + data.sessions.map(row => `<option value="${escapeHTML(row.id)}">${escapeHTML(row.name)}</option>`).join("");
+    departmentSelect.innerHTML = '<option value="">Choose a department</option>' + data.departments.map(row => `<option value="${escapeHTML(row.id)}">${escapeHTML(row.name)}</option>`).join("");
+    if (!data.students.length) setMessage("#student-continuation-status", "No eligible JSS3 students are available for continuation.", "info");
+    else setMessage("#student-continuation-status", `${data.students.length} eligible JSS3 enrollment(s) loaded.`, "success");
+  } catch (error) { setMessage("#student-continuation-status", error.message || "Unable to load continuation options.", "error"); }
+}
+
+$("#student-continuation-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  await window.AdminAction.run({
+    lockElement: form,
+    statusElement: $("#student-continuation-status"),
+    actionName: "JSS3 to TC1 student continuation",
+    operation: () => api("/api/admin/student-continuations", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) }),
+    successMessage: "Student continued into TC1; prior profile, account, enrollments and academic history were preserved.",
+    onSuccess: result => setMessage("#student-continuation-status", `Continuation ${result.replay ? "already recorded" : "recorded"} for ${result.studentId}. TC1 First Term remains eligible for Department Pending registration.`, "success"),
+    refresh: loadStudentContinuationOptions
+  });
+});
 
 $("#bulk-provision-student-accounts")?.addEventListener("click", async event => {
   const button = event.currentTarget, classId = $("#bulk-account-class")?.value, sessionId = $("#bulk-account-session")?.value;
@@ -1300,6 +1330,7 @@ $("#add-student-form")
           const reason = window.prompt("Record why this is a separate student despite the exact name match (4–1000 characters):", "");
           if (!reason || reason.trim().length < 4 || reason.trim().length > 1000) throw new Error("A separate-student reason of 4–1000 characters is required.");
           formData.set("duplicateOverrideReason", reason.trim());
+          formData.set("duplicateOverrideConfirmed", "true");
         }
         const result = await api("/api/admin/students", { method: "POST", headers: { "Idempotency-Key": requestKey }, body: formData });
         operationSucceeded = true;
@@ -4498,12 +4529,6 @@ async function editManagedContent(type, id) {
 function initializeContentManagement() {
   initializeTickerManagement();
   initializeHomepageBannerManagement();
-  const departmentGalleryAllowed = currentUser?.role === "ADMIN" || currentUser?.permissions?.includes("GALLERY_MANAGE");
-  const departmentGallerySection = document.getElementById("section-department-activities");
-  const departmentGalleryNav = document.getElementById("department-activities-nav-item");
-  if (departmentGallerySection) departmentGallerySection.hidden = !departmentGalleryAllowed;
-  if (departmentGalleryNav) departmentGalleryNav.hidden = !departmentGalleryAllowed;
-  if (departmentGalleryAllowed) loadDepartmentGalleryAdmin();
   for (const type of Object.keys(contentEndpoints)) {
     const section = document.getElementById(`section-${type}`);
     const nav = document.querySelector(`[data-section="${type}"]`);
@@ -5761,6 +5786,26 @@ async function loadResultRequirements(classId) {
     selected = new Set(rows.filter(row => !sessionId || row.sessionId === sessionId).map(row => row.subjectId));
   }
   host.innerHTML = resultState.subjects.filter(s => s.isActive).map(subject => `<label class="check-row"><input type="checkbox" name="subjectId" value="${escapeHTML(subject.id)}" ${selected.has(subject.id) ? "checked" : ""}><span>${escapeHTML(subject.name)}${subject.code ? ` (${escapeHTML(subject.code)})` : ""}</span></label>`).join("") || '<p class="muted">No active subjects are available.</p>';
+  await loadTc1CurriculumAvailability(classId, $("#result-requirements-form [name=sessionId]")?.value);
+}
+
+async function loadTc1CurriculumAvailability(classId, sessionId) {
+  const panel = $("#tc1-curriculum-availability-panel"), host = $("#tc1-curriculum-availability-list");
+  if (!panel || !host) return;
+  const isAdmin = currentUser?.role === "ADMIN";
+  panel.hidden = !isAdmin || !classId || !sessionId;
+  if (panel.hidden) return;
+  try {
+    const data = await api(`/api/admin/results/classes/${encodeURIComponent(classId)}/curriculum/tc1-first-term/availability?sessionId=${encodeURIComponent(sessionId)}`);
+    host.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Approved subject</th><th>Availability</th><th>Latest audit</th><th></th></tr></thead><tbody>${data.subjects.map(row => {
+      const history = row.history?.length ? `<ul>${row.history.map(change => `<li>${escapeHTML(change.newIsOffered ? "Marked offered" : "Marked not offered")} · ${escapeHTML(change.reason)}<small>${escapeHTML(change.actor?.username || change.actor?.email || "Admin")} · ${escapeHTML(formatDateTime(change.createdAt))}</small></li>`).join("")}</ul>` : "No changes recorded";
+      return `<tr><td>${escapeHTML(row.subjectName)}</td><td><span class="result-status ${row.isOffered ? "approved" : "draft"}">${row.isOffered ? "Offered" : "Not offered"}</span></td><td>${history}</td><td>${row.configured ? `<button class="button secondary" type="button" data-tc1-availability-subject="${escapeHTML(row.subjectId)}" data-next-offered="${row.isOffered ? "false" : "true"}">${row.isOffered ? "Mark not offered" : "Mark offered"}</button>` : "Apply curriculum first"}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+    setMessage("#tc1-curriculum-availability-status", "Availability changes are audited and blocked after registrations, marks, submissions, or publication exist.", "info");
+  } catch (error) {
+    host.innerHTML = "";
+    setMessage("#tc1-curriculum-availability-status", error.message || "Unable to load TC1 subject availability.", "error");
+  }
 }
 
 async function loadResultAssignments() {
@@ -5878,7 +5923,7 @@ async function loadBroadsheet() {
   if (!periodId || !classId) throw new Error("Choose a result period and class.");
   const data = await api(`/api/admin/results/periods/${encodeURIComponent(periodId)}/classes/${encodeURIComponent(classId)}/broadsheet`);
   const subjects = data.requirements.map(r => r.subject);
-  $("#broadsheet-view").innerHTML = `<div class="broadsheet-heading"><h2>SJSTCM · ${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))}</h2><p>${escapeHTML(window.adminClasses?.find(c => c.id === classId)?.name || "Class")} · ${data.published ? "Published" : "Not published"}</p></div><div class="table-wrap"><table class="data-table broadsheet-table"><thead><tr><th>Student</th>${subjects.map(s => `<th>${escapeHTML(s.name)}<small>CA1 · CA2 · CA3 · CA4 · Subtotal · Exam · Total · Grade · Position</small></th>`).join("")}</tr></thead><tbody>${data.students.map(student => `<tr><td><strong>${escapeHTML(studentFullName(student))}</strong><small>${escapeHTML(student.studentId || "")}</small></td>${subjects.map(subject => { const r = student.results.find(item => item.subjectId === subject.id); return `<td>${!r ? "Not entered" : r.attendance === "ABSENT" ? "Absent" : `${[r.ca1Score,r.ca2Score,r.ca3Score,r.ca4Score].map(value => value == null ? "—" : escapeHTML(value)).join(" · ")} · ${r.caScore == null ? "—" : escapeHTML(r.caScore)} · ${r.examScore == null ? "—" : escapeHTML(r.examScore)} · ${r.totalScore == null ? "Not entered" : escapeHTML(r.totalScore)} · ${escapeHTML(r.grade || "—")} · ${escapeHTML(r.position ?? "—")}`}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
+  $("#broadsheet-view").innerHTML = `<div class="broadsheet-heading"><h2>SJSTCM · ${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))}</h2><p>${escapeHTML(window.adminClasses?.find(c => c.id === classId)?.name || "Class")} · ${data.published ? "Published" : "Not published"}</p></div><div class="table-wrap"><table class="data-table broadsheet-table"><thead><tr><th>Student</th><th>POSITION IN CLASS</th>${subjects.map(s => `<th>${escapeHTML(s.name)}<small>CA1 · CA2 · CA3 · CA4 · Subtotal · Exam · Total · Grade · Position</small></th>`).join("")}</tr></thead><tbody>${data.students.map(student => `<tr><td><strong>${escapeHTML(studentFullName(student))}</strong><small>${escapeHTML(student.studentId || "")}</small></td><td>${student.summary?.overallPosition ? `${escapeHTML(student.summary.positionNumber)} / ${escapeHTML(student.summary.classSize)}` : "—"}</td>${subjects.map(subject => { const r = student.results.find(item => item.subjectId === subject.id); return `<td>${!r ? "Not entered" : r.notTaught ? "Not Taught" : r.attendance === "ABSENT" ? "Absent" : `${[r.ca1Score,r.ca2Score,r.ca3Score,r.ca4Score].map(value => value == null ? "—" : escapeHTML(value)).join(" · ")} · ${r.caScore == null ? "—" : escapeHTML(r.caScore)} · ${r.examScore == null ? "—" : escapeHTML(r.examScore)} · ${r.totalScore == null ? "Not entered" : escapeHTML(r.totalScore)} · ${escapeHTML(r.grade || "—")} · ${escapeHTML(r.position ?? "—")}`}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div>`;
   setElementText("#broadsheet-status", data.published ? "Published class result." : "Broadsheet preview. Results are not yet published.");
 }
 
@@ -6036,6 +6081,23 @@ function initializeResultUI() {
     const form = $("#result-requirements-form"), classId = form?.elements.classId.value, sessionId = form?.elements.sessionId.value;
     if (!classId || !sessionId) return setMessage("#result-requirements-status", "Choose a class and session.", "error");
     await window.AdminAction.run({ lockElement: event.currentTarget, statusElement: $("#result-requirements-status"), actionName: "TC1 curriculum application", operation: () => api("/api/admin/results/classes/" + encodeURIComponent(classId) + "/curriculum/tc1-first-term", { method: "POST", body: JSON.stringify({ sessionId }) }), successMessage: "TC1 First Term requirements saved.", refresh: () => loadResultRequirements(classId) });
+  });
+  $("#tc1-curriculum-availability-list")?.addEventListener("click", async event => {
+    const button = event.target.closest("[data-tc1-availability-subject]");
+    if (!button) return;
+    const form = $("#result-requirements-form"), classId = form?.elements.classId.value, sessionId = form?.elements.sessionId.value;
+    const isOffered = button.dataset.nextOffered === "true";
+    const reason = window.prompt(`Enter the reason for marking this subject ${isOffered ? "offered" : "not offered"} (8–1000 characters):`, "");
+    if (reason == null) return;
+    if (reason.trim().length < 8 || reason.trim().length > 1000) return setMessage("#tc1-curriculum-availability-status", "Enter a reason between 8 and 1000 characters.", "error");
+    await window.AdminAction.run({
+      lockElement: button,
+      statusElement: $("#tc1-curriculum-availability-status"),
+      actionName: "TC1 First Term subject availability update",
+      operation: () => api(`/api/admin/results/classes/${encodeURIComponent(classId)}/curriculum/tc1-first-term/availability`, { method: "POST", body: JSON.stringify({ sessionId, subjectId: button.dataset.tc1AvailabilitySubject, isOffered, reason: reason.trim(), requestId: crypto.randomUUID() }) }),
+      successMessage: `Subject marked ${isOffered ? "offered" : "not offered"}.`,
+      refresh: () => loadTc1CurriculumAvailability(classId, sessionId)
+    });
   });
   $("#register-required-subjects")?.addEventListener("click", async event => {
     const form = $("#result-requirements-form"), classId = form?.elements.classId.value, sessionId = form?.elements.sessionId.value;
@@ -6522,26 +6584,3 @@ async function initializeAdmin() {
 
 
 initializeAdmin();
-
-const departmentGallerySelect = document.getElementById("department-gallery-department");
-async function loadDepartmentGalleryAdmin() {
-  const host = document.getElementById("department-gallery-admin-list");
-  if (!host || !departmentGallerySelect) return;
-  const department = departmentGallerySelect.value;
-  try {
-    const rows = await api(`/api/admin/department-gallery?department=${encodeURIComponent(department)}`);
-    const album = document.getElementById("department-gallery-album-filter")?.value.trim().toLowerCase();
-    const visible = album ? rows.filter(row => (row.album || "").toLowerCase().includes(album)) : rows;
-    host.innerHTML = visible.length ? visible.map(row => `<article class="content-gallery-card"><img src="${escapeHTML(row.imageUrl)}" alt="${escapeHTML(row.title)}"><div class="content-gallery-copy"><strong>${escapeHTML(row.title)}</strong><p>${escapeHTML(row.caption || "No caption")}</p><small>${escapeHTML(new Date(row.activityDate).toLocaleDateString())} · ${escapeHTML(row.album || "No album")} · ${row.isPublished ? "Published" : "Draft"}</small><div class="content-row-actions"><button type="button" class="button secondary" data-dg-publish="${escapeHTML(row.id)}">${row.isPublished ? "Unpublish" : "Publish"}</button><button type="button" class="button secondary" data-dg-edit="${escapeHTML(row.id)}">Edit caption</button><button type="button" class="button danger" data-dg-delete="${escapeHTML(row.id)}">Delete</button></div></div></article>`).join("") : '<p class="empty-state">No department activity photos yet.</p>';
-    host.querySelectorAll("[data-dg-publish]").forEach(button => button.addEventListener("click", async () => { const row = rows.find(item => item.id === button.dataset.dgPublish); await api(`/api/admin/department-gallery/${row.id}/publication`, { method: "PATCH", body: JSON.stringify({ department, isPublished: !row.isPublished }) }); await loadDepartmentGalleryAdmin(); }));
-    host.querySelectorAll("[data-dg-edit]").forEach(button => button.addEventListener("click", async () => { const row = rows.find(item => item.id === button.dataset.dgEdit); const caption = prompt("Photo caption", row.caption || ""); if (caption === null) return; const form = new FormData(); form.set("department", department); form.set("title", row.title); form.set("caption", caption); form.set("album", row.album || ""); form.set("activityDate", row.activityDate.slice(0, 10)); await api(`/api/admin/department-gallery/${row.id}`, { method: "PUT", body: form }); await loadDepartmentGalleryAdmin(); }));
-    host.querySelectorAll("[data-dg-delete]").forEach(button => button.addEventListener("click", async () => { if (!confirm("Delete this photo?")) return; await api(`/api/admin/department-gallery/${button.dataset.dgDelete}?department=${encodeURIComponent(department)}`, { method: "DELETE" }); await loadDepartmentGalleryAdmin(); }));
-  } catch (error) { host.innerHTML = `<p class="empty-state error">${escapeHTML(error.message)}</p>`; }
-}
-departmentGallerySelect?.addEventListener("change", loadDepartmentGalleryAdmin);
-document.getElementById("department-gallery-album-filter")?.addEventListener("input", loadDepartmentGalleryAdmin);
-document.getElementById("department-gallery-form")?.addEventListener("submit", async event => {
-  event.preventDefault(); const form = event.currentTarget; const status = document.getElementById("department-gallery-status"); const files = [...form.elements.images.files];
-  if (files.some(file => file.size > 4 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type))) { status.textContent = "Use JPG, PNG or WebP images up to 4 MB each."; return; }
-  try { for (const image of files) { const payload = new FormData(); payload.set("department", departmentGallerySelect.value); payload.set("title", form.elements.title.value); payload.set("caption", form.elements.caption.value); payload.set("album", form.elements.album.value); payload.set("activityDate", form.elements.activityDate.value); payload.set("image", image); await api("/api/admin/department-gallery", { method: "POST", body: payload }); } status.textContent = `${files.length} photo(s) uploaded as drafts.`; form.reset(); await loadDepartmentGalleryAdmin(); } catch (error) { status.textContent = error.message; }
-});

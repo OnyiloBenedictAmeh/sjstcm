@@ -41,9 +41,12 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
     const { section } = req.params, reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "", input = req.body?.settings;
     if (reason.length < 4 || reason.length > 1000) return errorResponse(res, "A change reason between 4 and 1000 characters is required.");
     try {
+      const current = await currentSchoolSettings(prisma, req.user.sub);
+      if (section === "schoolProfile" && input?.principalSignatureUrl !== current.config.schoolProfile?.principalSignatureUrl) {
+        return errorResponse(res, "Principal signature changes must use the validated signature upload or removal action.");
+      }
       const invalid = await validateSettingsSection(prisma, section, input);
       if (invalid) return errorResponse(res, invalid);
-      const current = await currentSchoolSettings(prisma, req.user.sub);
       const config = JSON.parse(JSON.stringify(current.config));
       config[section] = input;
       const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section, reason, config });

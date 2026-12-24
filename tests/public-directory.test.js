@@ -41,7 +41,7 @@ test("public Departments API lists only current school departments and retains t
   const response = await fetch(origin + "/api/departments");
   assert.equal(response.status, 200);
   const rows = await response.json();
-  assert.deepEqual(rows.map(row => row.name), ["Building Department", "Computer Department", "Electrical Department", "Fashion Design Department", "Motor Department", "Welding Department"]);
+  assert.deepEqual(rows.map(row => row.name), ["Building Department", "Computer Department", "Electrical Department", "Fashion Design Department", "Motor Department", "Plumbing Department", "Carpentry Department", "Welding Department"]);
   assert.equal(rows.some(row => row.name === "Arts & Humanities"), false);
   assert.equal(rows.find(row => row.id === "dept-1").imageUrl, "https://cdn.example.test/fashion.jpg");
   assert.equal(rows.find(row => row.id === "dept-2").imageUrl, null);

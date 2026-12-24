@@ -1,4 +1,5 @@
 import { competitionPosition } from "./annual-report.js";
+import { getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
 
 const completeCA = result =>
   [result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].every(Number.isFinite) || Number.isFinite(result.caScore);
@@ -42,14 +43,17 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
   ]);
   if (!classRecord) return null;
 
+  const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId, className: classRecord.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
+  const effectiveRequirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+
   const enrolledIds = new Set(enrollments.map(row => row.id));
-  const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId));
+  const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId) && !notOfferedSubjectIds.has(row.subjectId));
   const legacyRequirements = validRegistrations.length === 0;
   const exemptSubjectIds = new Set(exemptions.map(row => row.requirement.subjectId));
   const requirementsBySubject = new Map(requirements.map(row => [row.subjectId, row]));
   const resultsByEnrollment = new Map();
   for (const result of results) {
-    if (!enrolledIds.has(result.enrollmentId)) continue;
+    if (!enrolledIds.has(result.enrollmentId) || notOfferedSubjectIds.has(result.subjectId)) continue;
     const key = result.enrollmentId;
     if (!resultsByEnrollment.has(key)) resultsByEnrollment.set(key, new Map());
     resultsByEnrollment.get(key).set(result.subjectId, result);
@@ -61,7 +65,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
     const department = departmentAssignment?.department?.name || null;
     let subjects;
     if (legacyRequirements) {
-      subjects = requirements
+      subjects = effectiveRequirements
         .filter(requirement => requirement.departmentId == null || requirement.departmentId === departmentId)
         .map(requirement => requirement.subject);
     } else {
@@ -94,6 +98,15 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
         position: null, attendance: null
       };
     });
+    const notTaughtRows = effectiveRequirements
+      .filter(requirement => exemptSubjectIds.has(requirement.subjectId) && (requirement.departmentId == null || requirement.departmentId === departmentId))
+      .map(requirement => ({
+        subjectId: requirement.subjectId,
+        subject: requirement.subject.name,
+        ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null,
+        caScore: null, examScore: null, totalScore: null, grade: "Not taught",
+        position: null, attendance: null, notTaught: true
+      }));
     const complete = uniqueSubjects.length > 0 && rows.every(row => {
       const source = bySubject.get(row.subjectId);
       return source && source.attendance === "PRESENT" && completeCA(source) && Number.isFinite(source.examScore) && Number.isFinite(source.totalScore);
@@ -107,7 +120,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
       department,
       departmentId,
       class: classRecord,
-      results: rows,
+      results: [...rows, ...notTaughtRows],
       complete,
       summary: {
         registeredSubjects: uniqueSubjects.length,

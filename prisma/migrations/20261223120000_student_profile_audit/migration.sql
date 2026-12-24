@@ -12,6 +12,6 @@ CREATE INDEX "StudentProfileAudit_studentId_createdAt_idx" ON "StudentProfileAud
 CREATE INDEX "StudentProfileAudit_actorUserId_createdAt_idx" ON "StudentProfileAudit"("actorUserId", "createdAt");
 
 ALTER TABLE "StudentProfileAudit" ADD CONSTRAINT "StudentProfileAudit_studentId_fkey"
-    FOREIGN KEY ("studentId") REFERENCES "Student"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+    FOREIGN KEY ("studentId") REFERENCES "Student"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE "StudentProfileAudit" ADD CONSTRAINT "StudentProfileAudit_actorUserId_fkey"
     FOREIGN KEY ("actorUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

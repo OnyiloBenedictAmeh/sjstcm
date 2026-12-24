@@ -84,6 +84,17 @@ test("Admin can save and retrieve central settings with previous and new values 
   assert.equal((await request("/api/admin/settings/audit")).status,200);
 });
 
+test("general school-profile updates cannot inject or replace the signature URL",async()=>{
+  const existing="https://blob.example.test/existing-signature.png";
+  state.config.schoolProfile.principalSignatureUrl=existing;
+  const injected={...state.config.schoolProfile,principalName:"Principal Name",principalSignatureUrl:"https://attacker.example.test/signature.png"};
+  const response=await request("/api/admin/settings/schoolProfile",{method:"PUT",body:{reason:"Update principal details",settings:injected}});
+  assert.equal(response.status,400);
+  assert.match((await response.json()).error,/validated signature upload or removal/);
+  assert.equal(state.config.schoolProfile.principalSignatureUrl,existing);
+  assert.equal(state.audits.length,0);
+});
+
 test("Admin can version, retrieve and audit a report-sheet template",async()=>{
   const template=defaultReportSheet();template.heading="TERM REPORT";template.pageLayout="A4_LANDSCAPE";
   const response=await request("/api/admin/settings/reportSheet",{method:"PUT",body:{reason:"Approved report design",settings:template}});

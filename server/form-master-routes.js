@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import ExcelJS from "exceljs";
 import { assignNextStudentId, lockStudentIdSequence } from "./student-id.js";
+import { duplicateOverrideIsRecorded, findExactStudentNameMatches, lockAndFindStudentNameMatches } from "./student-name-matching.js";
 
 const clean = value => typeof value === "string" ? value.trim() : "";
 const normalized = value => clean(value).toLocaleLowerCase("en").replace(/\s+/g, " ");
@@ -154,6 +155,11 @@ async function classifyRows(prisma, classId, sessionId, rows) {
       continue;
     }
     if (row.studentId) { outputs.push({ ...row, status: "REJECTED", reason: "This permanent student ID was not found. Verify it with the central office; no new ID was created." }); continue; }
+    const exactNameMatches = findExactStudentNameMatches(await prisma.student.findMany({ select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } }), row);
+    if (exactNameMatches.length) {
+      outputs.push({ ...row, status: "POSSIBLE_DUPLICATE", possibleDuplicates: exactNameMatches.map(student => ({ studentId: student.studentId, fullName: rowName(student), status: student.status })), reason: "An exact full-name match exists. A Form Master cannot override this warning; send the request to an Admin for review." });
+      continue;
+    }
     const sameName = rosterEnrollments.find(item => normalized(rowName(item.student)) === normalized(rowName(row)) && (!row.dateOfBirth || !item.student.dateOfBirth || new Date(item.student.dateOfBirth).toISOString().slice(0, 10) === row.dateOfBirth));
     if (sameName) { outputs.push({ ...row, status: "POSSIBLE_DUPLICATE", reason: `A student with this name is already in the class (${sameName.student.studentId}). Add a permanent ID or date of birth to confirm identity.` }); continue; }
     const pending = await prisma.pendingStudentRegistration.findUnique({ where: { identityKey: key } });
@@ -167,6 +173,7 @@ async function classifyRows(prisma, classId, sessionId, rows) {
 async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
   return prisma.$transaction(async tx => {
     await lockStudentIdSequence(tx);
+    const exactNameMatches = await lockAndFindStudentNameMatches(tx, row);
     const candidates = [];
     if (row.email) candidates.push(...await tx.student.findMany({ where: { email: { equals: row.email, mode: "insensitive" } } }));
     if (row.dateOfBirth) candidates.push(...await tx.student.findMany({ where: { firstName: { equals: row.firstName, mode: "insensitive" }, lastName: { equals: row.lastName, mode: "insensitive" }, dateOfBirth: dateValue(row.dateOfBirth) } }));
@@ -174,6 +181,7 @@ async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
     if (uniqueCandidates.length > 1) throw Object.assign(new Error("Multiple existing students match this identity."), { code: "IDENTITY_CONFLICT" });
     let student = uniqueCandidates[0] || null;
     if (student && (student.status === "INACTIVE" || normalized(rowName(student)) !== normalized(rowName(row)))) throw Object.assign(new Error("An existing student identity conflicts with this registration."), { code: "IDENTITY_CONFLICT" });
+    if (!student && exactNameMatches.length) throw Object.assign(new Error("An exact full-name match exists. Ask an Admin to review this registration."), { code: "STUDENT_POSSIBLE_DUPLICATE", matches: exactNameMatches.map(item => ({ studentId: item.studentId, fullName: rowName(item), status: item.status })) });
     if (!student) {
       const studentId = await assignNextStudentId(tx);
       student = await tx.student.create({ data: { studentId, firstName: row.firstName, middleName: row.middleName || null, lastName: row.lastName, dateOfBirth: dateValue(row.dateOfBirth), email: row.email || null, gender: row.gender || null, phone: row.phone || null, status: "ACTIVE" } });
@@ -187,7 +195,7 @@ async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
 
 export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermission) {
   const staffGuard = [auth, allow("STAFF"), requirePermission("FORM_CLASS_MANAGE")];
-  const adminGuard = [auth, requirePermission("STUDENTS_MANAGE")];
+  const adminGuard = [auth, allow("ADMIN"), requirePermission("STUDENTS_MANAGE")];
 
   app.get("/api/form-master/assignments", ...staffGuard, async (req, res) => {
     const profile = await currentProfile(prisma, req.user.sub);
@@ -235,7 +243,9 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         const enrollment = await prisma.enrollment.create({ data: { studentId: result.actions.get(1).studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
         return res.status(201).json({ type: "ENROLLED", enrollment, student: classified.matchedStudent });
       }
-      if (classified.status !== "NEW_STUDENT") return bad(res, classified.reason, 409);
+      if (classified.status !== "NEW_STUDENT") return classified.status === "POSSIBLE_DUPLICATE"
+        ? res.status(409).json({ error: classified.reason, possibleDuplicates: classified.possibleDuplicates || [] })
+        : bad(res, classified.reason, 409);
       const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row);
       return res.status(201).json({ type: saved.created ? "CREATED" : "ENROLLED", student: { id: saved.student.id, studentId: saved.student.studentId, firstName: saved.student.firstName, middleName: saved.student.middleName, lastName: saved.student.lastName }, enrollment: saved.enrollment });
     } catch (error) { return ["P2002", "ENROLLMENT_CONFLICT", "IDENTITY_CONFLICT"].includes(error?.code) ? bad(res, error.message || "A matching enrollment already exists.", 409) : bad(res, "Unable to add this student.", 500); }
@@ -309,6 +319,7 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         const request = await tx.pendingStudentRegistration.findUnique({ where: { id: req.params.id } });
         if (!request || request.status !== "PENDING") return null;
         await lockStudentIdSequence(tx);
+        const exactNameMatches = await lockAndFindStudentNameMatches(tx, request);
         const candidates = [];
         if (request.email) candidates.push(...await tx.student.findMany({ where: { email: { equals: request.email, mode: "insensitive" } } }));
         if (request.dateOfBirth) candidates.push(...await tx.student.findMany({ where: { firstName: { equals: request.firstName, mode: "insensitive" }, lastName: { equals: request.lastName, mode: "insensitive" }, dateOfBirth: request.dateOfBirth } }));
@@ -316,16 +327,22 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         if (uniqueCandidates.length > 1) throw Object.assign(new Error("Multiple existing identities match this request. Resolve the identity before approval."), { code: "IDENTITY_CONFLICT" });
         let student = uniqueCandidates[0] || null;
         if (student && (student.status === "INACTIVE" || normalized(rowName(student)) !== normalized(rowName(request)))) throw Object.assign(new Error("A matching identity conflicts with this registration. Resolve it before approval."), { code: "IDENTITY_CONFLICT" });
+        const overrideReason = clean(req.body?.duplicateOverrideReason);
+        const overrideConfirmed = req.body?.confirmDuplicateOverride === true;
+        if (!student && exactNameMatches.length && (req.user.role !== "ADMIN" || !overrideConfirmed || !duplicateOverrideIsRecorded(exactNameMatches, overrideReason))) {
+          throw Object.assign(new Error("An exact full-name match exists. Explicit Admin confirmation and a reason are required to approve a separate student."), { code: "STUDENT_POSSIBLE_DUPLICATE", matches: exactNameMatches.map(item => ({ studentId: item.studentId, fullName: rowName(item), status: item.status })) });
+        }
         if (!student) {
           const studentId = await assignNextStudentId(tx);
           student = await tx.student.create({ data: { studentId, firstName: request.firstName, middleName: request.middleName, lastName: request.lastName, dateOfBirth: request.dateOfBirth, gender: request.gender, email: request.email, phone: request.phone, status: "ACTIVE" } });
         }
+        if (!uniqueCandidates.length && exactNameMatches.length) await tx.studentDuplicateOverrideAudit.create({ data: { studentId: student.id, actorUserId: req.user.sub, matchedStudentIds: exactNameMatches.map(item => item.id), reason: overrideReason } });
         const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: request.classId, sessionId: request.sessionId, status: "ENROLLED" } });
         await tx.pendingStudentRegistration.update({ where: { id: request.id }, data: { status: "APPROVED", resolvedStudentId: student.id, reviewedByUserId: req.user.sub } });
         return { student, enrollment };
       });
       return saved ? res.json(saved) : bad(res, "Pending registration not found.", 404);
-    } catch (error) { return error?.code === "IDENTITY_CONFLICT" ? bad(res, error.message, 409) : error?.code === "P2002" ? bad(res, "Student ID or enrollment already exists.", 409) : bad(res, "Unable to approve registration.", 400); }
+    } catch (error) { return error?.code === "STUDENT_POSSIBLE_DUPLICATE" ? res.status(409).json({ error: error.message, possibleDuplicates: error.matches }) : error?.code === "IDENTITY_CONFLICT" ? bad(res, error.message, 409) : error?.code === "P2002" ? bad(res, "Student ID or enrollment already exists.", 409) : bad(res, "Unable to approve registration.", 400); }
   });
 }
 

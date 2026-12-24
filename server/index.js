@@ -31,7 +31,7 @@ import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEma
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
-import { duplicateOverrideIsRecorded, findExactStudentNameMatches } from "./student-name-matching.js";
+import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches } from "./student-name-matching.js";
 
 
 // ============================================================
@@ -450,7 +450,7 @@ app.get("/admin/", (_, res) => {
   );
 });
 
-const ADMIN_SUBPAGE_PATHS = new Set(["overview", "students", "staff", "academics", "classes", "alumni", "requests", "news", "events", "gallery", "departments", "department-activities", "homepage-banners", "messages", "settings", "report-sheet", "form-master", "results"]);
+const ADMIN_SUBPAGE_PATHS = new Set(["overview", "students", "staff", "academics", "classes", "alumni", "requests", "news", "events", "gallery", "departments", "homepage-banners", "messages", "settings", "report-sheet", "form-master", "results"]);
 app.get("/admin/:section", (req, res, next) => {
   if (!ADMIN_SUBPAGE_PATHS.has(req.params.section)) return next();
   return res.sendFile(path.join(__dirname, "../public/admin/admin.html"));
@@ -1813,7 +1813,8 @@ app.post(
           classId,
           sessionId,
           provisionPortalAccount,
-          duplicateOverrideReason
+          duplicateOverrideReason,
+          duplicateOverrideConfirmed
         } = req.body;
 
 
@@ -1969,11 +1970,13 @@ app.post(
               }
 
               // Serialize concurrent admissions for the same normalized name, then re-check inside the transaction.
-              const lockName = [normalizedFirstName, normalizedMiddleName || "", normalizedLastName].map(value => value.toLocaleLowerCase("en")).join("\u0000");
-              await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
-              const possibleMatches = findExactStudentNameMatches(await tx.student.findMany({ select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, dateOfBirth: true, status: true, createdAt: true, enrollments: { include: { class: { select: { name: true } }, session: { select: { name: true } } }, orderBy: { createdAt: "desc" } } } }), { firstName: normalizedFirstName, middleName: normalizedMiddleName, lastName: normalizedLastName });
-              if (!duplicateOverrideIsRecorded(possibleMatches, duplicateReason)) {
-                const duplicateError = new Error("An existing student has the same normalized full name."); duplicateError.code = "STUDENT_POSSIBLE_DUPLICATE"; duplicateError.matches = possibleMatches.map(student => ({ studentId: student.studentId, fullName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), dateOfBirth: student.dateOfBirth, status: student.status, admissions: student.enrollments.map(row => ({ className: row.class.name, sessionName: row.session.name, status: row.status })) })); throw duplicateError;
+              const possibleMatches = await lockAndFindStudentNameMatches(tx, { firstName: normalizedFirstName, middleName: normalizedMiddleName, lastName: normalizedLastName });
+              if (possibleMatches.length && req.user.role !== "ADMIN") {
+                const duplicateError = new Error("Only an Admin can override an exact-name duplicate warning."); duplicateError.code = "STUDENT_DUPLICATE_OVERRIDE_FORBIDDEN"; throw duplicateError;
+              }
+              const confirmedDuplicateOverride = duplicateOverrideConfirmed === true || duplicateOverrideConfirmed === "true";
+              if (possibleMatches.length && (!confirmedDuplicateOverride || !duplicateOverrideIsRecorded(possibleMatches, duplicateReason))) {
+                const duplicateError = new Error("Explicit Admin confirmation and a recorded reason are required to create a separate student with an exact matching name."); duplicateError.code = "STUDENT_POSSIBLE_DUPLICATE"; duplicateError.matches = possibleMatches.map(student => ({ studentId: student.studentId, fullName: [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), dateOfBirth: student.dateOfBirth, status: student.status, admissions: student.enrollments.map(row => ({ className: row.class.name, sessionName: row.session.name, status: row.status })) })); throw duplicateError;
               }
 
               const permanentStudentId = await assignNextStudentId(tx);
@@ -2127,6 +2130,7 @@ app.post(
         );
 
         if (error?.code === "STUDENT_POSSIBLE_DUPLICATE") return res.status(409).json({ code: error.code, error: error.message, matches: error.matches || [] });
+        if (error?.code === "STUDENT_DUPLICATE_OVERRIDE_FORBIDDEN") return res.status(403).json({ code: error.code, error: error.message });
 
 
         if (

@@ -18,10 +18,15 @@ test("duplicate clicks and network retries reuse one creation key until confirme
 
 test("server serializes normalized same-name admissions and replays an existing key before duplicate warning", async () => {
   const server = await readFile(new URL("../server/index.js", import.meta.url), "utf8");
-  assert.match(server, /pg_advisory_xact_lock\(hashtextextended/);
+  const matcher = await readFile(new URL("../server/student-name-matching.js", import.meta.url), "utf8");
+  const admin = await readFile(new URL("../public/js/admin.js", import.meta.url), "utf8");
+  assert.match(matcher, /pg_advisory_xact_lock\(hashtextextended/);
   assert.match(server, /priorInTransaction/);
   assert.match(server, /STUDENT_POSSIBLE_DUPLICATE/);
   assert.match(server, /StudentCreateRequest/);
+  assert.match(server, /req\.user\.role !== "ADMIN"/);
+  assert.match(server, /duplicateOverrideConfirmed/);
+  assert.match(admin, /formData\.set\("duplicateOverrideConfirmed", "true"\)/);
   const hashedPayload = server.match(/JSON\.stringify\(\{([\s\S]*?)\}\), "utf8"\)\.digest\("hex"\)/)?.[1] || "";
   assert.doesNotMatch(hashedPayload,/duplicateReason/);
 });
