@@ -38,6 +38,47 @@ test("Admin navigation has unique IDs and a matching section for every navigatio
   assert.match(js, /item\.dataset\.section\s*===\s*section/, "navigation active state should follow the selected section");
 });
 
+test("Add Student is a fixed, scroll-contained dialog that closes safely on navigation", () => {
+  assert.match(html, /id="add-student-modal"[^>]*aria-hidden="true"/);
+  assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="add-student-title"/);
+  assert.match(html, /id="add-student-form"/);
+  assert.match(js, /if \(!closeStudentForm\(\)\) return;/);
+  assert.match(js, /hasEnteredValues[\s\S]{0,450}Discard the unsaved student details/);
+  assert.match(js, /event\.target === event\.currentTarget\) closeStudentForm/);
+  assert.match(js, /event\.key === "Escape"[\s\S]{0,180}closeStudentForm/);
+  assert.match(css, /#add-student-modal:not\(\.hidden\)\s*\{\s*position:\s*fixed/);
+  assert.match(css, /#add-student-modal \.modal > form[^\n]*overflow-y:\s*auto/);
+  assert.match(css, /\.admin-body\.admin-modal-open\s*\{\s*overflow:\s*hidden/);
+});
+
+test("Batch class printing remains multi-select and stays inside responsive container width", () => {
+  assert.match(html, /id="printing-classes-select" multiple size="7"/);
+  assert.match(js, /printing-classes-select[\s\S]{0,500}selectedOptions/);
+  assert.match(css, /\.printing-class-label > select[^\n]*width:\s*100%[^\n]*overflow-x:\s*hidden/);
+  assert.match(html, /id="printing-all"/);
+  assert.match(html, /id="printing-preview-print"/);
+});
+
+test("Student department filtering stays on one enrollment and supports department sorting and grouping", () => {
+  assert.match(server, /const enrollmentWhere = studentEnrollmentFilters\(req\.query\)/);
+  assert.match(server, /where:\s*Object\.keys\(enrollmentWhere\)\.length\s*\?\s*enrollmentWhere/);
+  assert.match(server, /const departmentSort = req\.query\.sort === "department"/);
+  assert.match(server, /sortStudentsByDepartment\(studentRows\)/);
+  assert.match(js, /student-department-group/);
+  assert.match(html, /id="student-sort-filter"/);
+  assert.match(html, /<th>Department<\/th>/);
+  assert.match(js, /Department Pending \(TC1 First Term\)/);
+  assert.match(server, /student-list-organization\.js/);
+});
+
+test("Initial student registration accepts a term-scoped department assignment", () => {
+  assert.match(html, /id="new-student-department-term"/);
+  assert.match(html, /id="new-student-department"/);
+  assert.match(server, /departmentTerm/);
+  assert.match(server, /validateDepartmentChoice\(prisma, \{ className: initialEnrollmentClass\.name/);
+  assert.match(server, /saveEnrollmentDepartment\(tx, \{ enrollmentId: enrollment\.id/);
+});
+
 test("Results navigation retains permission gates and has responsive shared control styling", () => {
   assert.match(js, /section === "results"[^\n]*alumniCan\("ACADEMICS_MANAGE"\)[^\n]*alumniCan\("RESULTS_REVIEW"\)[^\n]*alumniCan\("RESULTS_ENTRY"\)/);
   assert.match(html, /data-section="results"/);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import ExcelJS from "exceljs";
 import { assignNextStudentId, lockStudentIdSequence } from "./student-id.js";
 import { duplicateOverrideIsRecorded, findExactStudentNameMatches, lockAndFindStudentNameMatches } from "./student-name-matching.js";
+import { isTechnicalClass } from "./student-department-assignments.js";
 
 const clean = value => typeof value === "string" ? value.trim() : "";
 const normalized = value => clean(value).toLocaleLowerCase("en").replace(/\s+/g, " ");
@@ -111,6 +112,8 @@ async function currentProfile(prisma, userId) {
 }
 
 async function assigned(prisma, profile, classId, sessionId) {
+  const classRecord = await prisma.class.findUnique({ where: { id: classId }, select: { name: true } });
+  if (isTechnicalClass(classRecord?.name)) return null;
   return prisma.formMasterAssignment.findFirst({ where: { staffProfileId: profile.id, classId, sessionId } });
 }
 
@@ -301,6 +304,9 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
     const { staffProfileId, classId, sessionId } = req.body || {};
     if (![staffProfileId, classId, sessionId].every(value => typeof value === "string" && value.trim())) return bad(res, "Staff member, class and session are required.");
     try {
+      const classRecord = await prisma.class.findUnique({ where: { id: classId }, select: { name: true } });
+      if (!classRecord) return bad(res, "Class not found.", 404);
+      if (isTechnicalClass(classRecord.name)) return bad(res, "Technical College enrollment requires the department-aware Admin student workflow.", 409);
       const profile = await prisma.staffProfile.findUnique({ where: { id: staffProfileId }, include: { user: { select: { role: true } } } });
       if (!profile || profile.employmentStatus !== "CURRENT" || profile.user?.role !== "STAFF") return bad(res, "Choose a current staff account.", 400);
       const assignment = await prisma.formMasterAssignment.create({ data: { staffProfileId, classId, sessionId } });
@@ -318,6 +324,8 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
       const saved = await prisma.$transaction(async tx => {
         const request = await tx.pendingStudentRegistration.findUnique({ where: { id: req.params.id } });
         if (!request || request.status !== "PENDING") return null;
+        const classRecord = await tx.class.findUnique({ where: { id: request.classId }, select: { name: true } });
+        if (isTechnicalClass(classRecord?.name)) throw Object.assign(new Error("Technical College enrollment requires a department-aware Admin student workflow."), { code: "TECHNICAL_DEPARTMENT_ADMIN_REQUIRED" });
         await lockStudentIdSequence(tx);
         const exactNameMatches = await lockAndFindStudentNameMatches(tx, request);
         const candidates = [];
@@ -342,7 +350,7 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         return { student, enrollment };
       });
       return saved ? res.json(saved) : bad(res, "Pending registration not found.", 404);
-    } catch (error) { return error?.code === "STUDENT_POSSIBLE_DUPLICATE" ? res.status(409).json({ error: error.message, possibleDuplicates: error.matches }) : error?.code === "IDENTITY_CONFLICT" ? bad(res, error.message, 409) : error?.code === "P2002" ? bad(res, "Student ID or enrollment already exists.", 409) : bad(res, "Unable to approve registration.", 400); }
+    } catch (error) { return error?.code === "STUDENT_POSSIBLE_DUPLICATE" ? res.status(409).json({ error: error.message, possibleDuplicates: error.matches }) : error?.code === "IDENTITY_CONFLICT" || error?.code === "TECHNICAL_DEPARTMENT_ADMIN_REQUIRED" ? bad(res, error.message, 409) : error?.code === "P2002" ? bad(res, "Student ID or enrollment already exists.", 409) : bad(res, "Unable to approve registration.", 400); }
   });
 }
 

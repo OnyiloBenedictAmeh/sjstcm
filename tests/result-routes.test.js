@@ -210,6 +210,27 @@ test("Department Pending TC1 students can be registered for each compulsory Firs
   assert.equal(db.studentSubjectRegistration.every(row => row.status === "REGISTERED"), true);
 });
 
+test("TC2 and TC3 scoresheets only roster and accept enrollments registered for the assigned subject", async () => {
+  db.class[0].name = "TC2";
+  db.enrollmentDepartmentAssignment = [
+    { enrollmentId: "enroll1", term: "FIRST", departmentId: "building" },
+    { enrollmentId: "enroll2", term: "FIRST", departmentId: "computer" }
+  ];
+  const buildingSubject = await createSubject("Technical Building Subject");
+  const computerSubject = await createSubject("Technical Computer Subject");
+  const assignment = await assign("staff1", buildingSubject.id);
+  const period = await createPeriod();
+  db.studentSubjectRegistration.push({ id: "building-registration", enrollmentId: "enroll1", studentId: "student1", classId: "class1", sessionId: "session1", term: "FIRST", subjectId: buildingSubject.id, departmentId: "building", status: "REGISTERED" });
+  db.studentSubjectRegistration.push({ id: "computer-registration", enrollmentId: "enroll2", studentId: "student2", classId: "class1", sessionId: "session1", term: "FIRST", subjectId: computerSubject.id, departmentId: "computer", status: "REGISTERED" });
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  for (const className of ["TC2", "TC3"]) {
+    db.class[0].name = className;
+    const roster = await json(await call(`${path}/roster`, "teacher"));
+    assert.deepEqual(roster.roster.map(row => row.enrollmentId), ["enroll1"], `${className} roster must stay within the registered department`);
+    const blocked = await call(`${path}/draft`, "teacher", "PUT", { entries: [{ enrollmentId: "enroll2", ca1Score: 8, ca2Score: 8, ca3Score: 8, ca4Score: 8, examScore: 50 }] });
+    assert.equal(blocked.status, 403, className);
+  }
+});
 test("only primary assigned teachers can enter results and primary changes are audited", async () => {
   const math = await createSubject("Mathematics");
   const primary = await assign("staff1", math.id);

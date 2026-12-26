@@ -32,6 +32,8 @@ import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
 import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches } from "./student-name-matching.js";
+import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
+import { sortStudentsByDepartment, studentEnrollmentFilters } from "./student-list-organization.js";
 
 
 // ============================================================
@@ -1714,27 +1716,24 @@ app.get(
       const q = String(req.query.q || "").trim().slice(0, 120);
       const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
       const pageSize = Math.min(100, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 50));
+      const departmentSort = req.query.sort === "department";
       const clauses = [];
       if (q) clauses.push({ OR: ["studentId", "firstName", "middleName", "lastName", "email", "phone"].map(field => ({ [field]: { contains: q, mode: "insensitive" } })) });
       if (["ACTIVE", "GRADUATED", "ALUMNI", "INACTIVE"].includes(req.query.status)) clauses.push({ status: req.query.status });
-      if (req.query.classId || req.query.sessionId || ["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"].includes(req.query.enrollmentStatus)) {
-        clauses.push({ enrollments: { some: {
-          ...(req.query.classId ? { classId: String(req.query.classId) } : {}),
-          ...(req.query.sessionId ? { sessionId: String(req.query.sessionId) } : {}),
-          ...(["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"].includes(req.query.enrollmentStatus) ? { status: req.query.enrollmentStatus } : {})
-        } } });
-      }
+      const enrollmentWhere = studentEnrollmentFilters(req.query);
+      if (Object.keys(enrollmentWhere).length) clauses.push({ enrollments: { some: enrollmentWhere } });
       const where = clauses.length ? { AND: clauses } : {};
-      const [total, students] = await Promise.all([
-        prisma.student.count({ where }),
-        prisma.student.findMany({
+      const total = await prisma.student.count({ where });
+      const studentRows = await prisma.student.findMany({
           where,
           select: {
             id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true,
             user: { select: { id: true, username: true, email: true, role: true, isActive: true, mustChangePassword: true, createdAt: true } },
             enrollments: {
+              where: Object.keys(enrollmentWhere).length ? enrollmentWhere : undefined,
               select: {
                 id: true, status: true, class: { select: { id: true, name: true } },
+                departmentAssignments: { where: { term: "FIRST" }, select: { departmentId: true, department: { select: { name: true } } } },
                 session: { select: { id: true, name: true, isCurrent: true } }
               },
               orderBy: [{ session: { isCurrent: "desc" } }, { createdAt: "desc" }],
@@ -1742,10 +1741,10 @@ app.get(
             }
           },
           orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { studentId: "asc" }],
-          skip: (page - 1) * pageSize,
-          take: pageSize
-        })
-      ]);
+          ...(departmentSort ? {} : { skip: (page - 1) * pageSize, take: pageSize })
+        });
+      if (departmentSort) studentRows.splice(0, studentRows.length, ...sortStudentsByDepartment(studentRows));
+      const students = departmentSort ? studentRows.slice((page - 1) * pageSize, page * pageSize) : studentRows;
       res.json({ items: students, total, page, pageSize, pages: Math.ceil(total / pageSize) });
 
 
@@ -1812,6 +1811,8 @@ app.post(
           status,
           classId,
           sessionId,
+          departmentId,
+          departmentTerm,
           provisionPortalAccount,
           duplicateOverrideReason,
           duplicateOverrideConfirmed
@@ -1843,6 +1844,14 @@ app.post(
           deleteUploadedFile(req.file?.path);
           return res.status(400).json({ error: "Choose both a class and an academic session for the initial enrollment, or leave both unselected." });
         }
+
+        let initialEnrollmentClass = null;
+        if (classId && sessionId) {
+          initialEnrollmentClass = await prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } });
+          if (!initialEnrollmentClass) { deleteUploadedFile(req.file?.path); return res.status(404).json({ error: "The selected class was not found." }); }
+          const departmentChoice = await validateDepartmentChoice(prisma, { className: initialEnrollmentClass.name, term: departmentTerm || "FIRST", departmentId: typeof departmentId === "string" ? departmentId.trim() : "" });
+          if (departmentChoice.error) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: departmentChoice.error }); }
+        } else if (departmentId) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: "A department requires an initial Technical College enrollment." }); }
 
         if (provisionPortalAccount != null && !["true", "false", true, false].includes(provisionPortalAccount)) {
           deleteUploadedFile(req.file?.path);
@@ -1929,6 +1938,7 @@ app.post(
           dateOfBirth: parsedDateOfBirth?.toISOString() || null, gender: gender?.trim() || null,
           email: email?.trim() || null, phone: phone?.trim() || null, address: address?.trim() || null,
           status: status || "ACTIVE", classId: classId || null, sessionId: sessionId || null,
+          departmentId: typeof departmentId === "string" ? departmentId.trim() || null : null, departmentTerm: departmentTerm || "FIRST",
           provisionPortalAccount: provisionPortalAccount === true || provisionPortalAccount === "true", photoHash
         }), "utf8").digest("hex");
         const actorScope = req.user.sub;
@@ -2041,7 +2051,7 @@ app.post(
                 sessionId
               ) {
 
-                await tx.enrollment.create({
+                const enrollment = await tx.enrollment.create({
 
                   data: {
 
@@ -2058,6 +2068,7 @@ app.post(
                   }
 
                 });
+                if (departmentId) await saveEnrollmentDepartment(tx, { enrollmentId: enrollment.id, term: departmentTerm || "FIRST", departmentId: String(departmentId).trim(), actorUserId: req.user.sub });
 
               }
 

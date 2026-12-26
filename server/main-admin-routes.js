@@ -3,6 +3,7 @@ import { registerStudentArchiveRoutes } from "./student-archive-routes.js";
 import { findExactStudentNameMatches } from "./student-name-matching.js";
 import { SCHOOL_DEPARTMENTS } from "./school-departments.js";
 import { ensureTc1FirstTermCurriculum } from "./tc1-first-term-curriculum.js";
+import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
 
 const ENROLLMENT_STATUSES = new Set(["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"]);
 const STAFF_EMPLOYMENT_STATUSES = new Set(["CURRENT", "FORMER"]);
@@ -364,11 +365,14 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
 
   app.get("/api/admin/students/enrollment-options", ...viewStudents, async (_, res) => {
     try {
-      const [classes, sessions] = await Promise.all([
+      const [allClasses, sessions, departments] = await Promise.all([
         prisma.class.findMany({ select: { id: true, name: true, level: true }, orderBy: { name: "asc" } }),
-        prisma.session.findMany({ select: { id: true, name: true, isCurrent: true }, orderBy: { name: "desc" } })
+        prisma.session.findMany({ select: { id: true, name: true, isCurrent: true }, orderBy: { name: "desc" } }),
+        prisma.department.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } })
       ]);
-      return res.json({ classes, sessions });
+      const activeNames = new Set(["JSS1", "JSS2", "JSS3", "TC1", "TC2", "TC3"]);
+      const classes = allClasses.filter(item => activeNames.has(item.name.replace(/\s+/g, "").toUpperCase()));
+      return res.json({ classes, sessions, departments: departments.filter(item => SCHOOL_DEPARTMENTS.includes(item.name)) });
     } catch (error) { return apiError(res, error, "STUDENT ENROLLMENT OPTIONS ERROR"); }
   });
 
@@ -432,6 +436,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         const destinationEnrollments = await tx.enrollment.findMany({ where: { studentId: student.id, sessionId: session.id } });
         if (destinationEnrollments.length) throw Object.assign(new Error("This student already has an enrollment in the destination session."), { code: "ENROLLMENT_CONFLICT" });
         const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: tc1.id, sessionId: session.id, status: "ENROLLED" } });
+        for (const term of ["SECOND", "THIRD"]) await saveEnrollmentDepartment(tx, { enrollmentId: enrollment.id, term, departmentId: department.id, actorUserId: req.user.sub, reason: `Department selected during JSS3 to TC1 continuation; TC1 First Term remains pending.` });
         const continuation = await tx.studentContinuation.create({ data: { studentId: student.id, sourceEnrollmentId: source.id, targetEnrollmentId: enrollment.id, departmentId: department.id, transitionDate, reason, authorizedByUserId: req.user.sub }, include: { student: { select: { studentId: true } }, sourceEnrollment: { include: { class: true, session: true } }, targetEnrollment: { include: { class: true, session: true } }, department: true, authorizedBy: { select: { id: true } } } });
         return { replay: false, continuation, enrollment };
       }, { isolationLevel: "Serializable" });
@@ -457,7 +462,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
           enrollments: {
             include: {
               class: { select: { id: true, name: true, level: true } },
-              session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } }
+              session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
+              departmentAssignments: { include: { department: { select: { id: true, name: true } } }, orderBy: { term: "asc" } }
             },
             orderBy: { createdAt: "desc" }
           }
@@ -497,7 +503,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         where: { studentId: student.id },
         include: {
           class: { select: { id: true, name: true, level: true } },
-          session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } }
+          session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
+          departmentAssignments: { include: { department: { select: { id: true, name: true } } }, orderBy: { term: "asc" } }
         },
         orderBy: { createdAt: "desc" }
       });
@@ -506,21 +513,54 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
   });
 
   app.post("/api/admin/students/:id/enrollments", ...manageStudents, async (req, res) => {
-    const classId = clean(req.body.classId), sessionId = clean(req.body.sessionId);
+    const classId = clean(req.body.classId), sessionId = clean(req.body.sessionId), departmentId = clean(req.body.departmentId), term = clean(req.body.term) || "FIRST";
     const status = clean(req.body.status) || "ENROLLED";
     if (!classId || !sessionId) return bad(res, "Both classId and sessionId are required.");
     if (!ENROLLMENT_STATUSES.has(status)) return bad(res, "Enrollment status is invalid.");
     try {
       const [student, classRecord, session] = await Promise.all([
         prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
-        prisma.class.findUnique({ where: { id: classId }, select: { id: true } }),
+        prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
       if (!student || !classRecord || !session) return res.status(404).json({ error: "Student, class, or session not found." });
       if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot receive new enrollments." });
-      const enrollment = await prisma.enrollment.create({ data: { studentId: student.id, classId, sessionId, status }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+      const choice = await validateDepartmentChoice(prisma, { className: classRecord.name, term, departmentId });
+      if (choice.error) return bad(res, choice.error);
+      const enrollment = await prisma.$transaction(async tx => {
+        const created = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        if (departmentId) await saveEnrollmentDepartment(tx, { enrollmentId: created.id, term, departmentId, actorUserId: req.user.sub, reason: clean(req.body.reason) });
+        return created;
+      });
       return res.status(201).json(enrollment);
-    } catch (error) { return apiError(res, error, "ADMIN ENROLLMENT CREATE ERROR"); }
+    } catch (error) { if (error?.code === "DEPARTMENT_CHANGE_REASON") return bad(res, error.message); return apiError(res, error, "ADMIN ENROLLMENT CREATE ERROR"); }
+  });
+
+  app.patch("/api/admin/students/:id/enrollments/:enrollmentId/department", ...manageStudents, async (req, res) => {
+    const term = clean(req.body?.term), departmentId = clean(req.body?.departmentId), reason = clean(req.body?.reason);
+    if (!ACADEMIC_TERMS.includes(term)) return bad(res, "Choose a valid academic term.");
+    try {
+      const [student, enrollment] = await Promise.all([
+        prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
+        prisma.enrollment.findUnique({ where: { id: req.params.enrollmentId }, include: { class: { select: { name: true } }, departmentAssignments: { where: { term }, select: { id: true, departmentId: true } } } })
+      ]);
+      if (!student) return res.status(404).json({ error: "Student not found." });
+      if (!enrollment || enrollment.studentId !== student.id) return res.status(404).json({ error: "Enrollment not found for this student." });
+      if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student enrollment history cannot be changed." });
+      const error = departmentAssignmentError({ className: enrollment.class.name, term, departmentId });
+      if (error) return bad(res, error);
+      if (!departmentId) {
+        if (enrollment.departmentAssignments.length) return bad(res, "An assigned department cannot be cleared. Record a new authorized department assignment with a reason.");
+        return res.json({ enrollmentId: enrollment.id, term, departmentId: null, departmentPending: true });
+      }
+      const choice = await validateDepartmentChoice(prisma, { className: enrollment.class.name, term, departmentId });
+      if (choice.error) return bad(res, choice.error);
+      const assignment = await prisma.$transaction(tx => saveEnrollmentDepartment(tx, { enrollmentId: enrollment.id, term, departmentId, actorUserId: req.user.sub, reason }));
+      return res.json({ enrollmentId: enrollment.id, term, departmentId: assignment.departmentId, department: choice.department });
+    } catch (error) {
+      if (error?.code === "DEPARTMENT_CHANGE_REASON") return bad(res, error.message);
+      return apiError(res, error, "ADMIN ENROLLMENT DEPARTMENT UPDATE ERROR");
+    }
   });
 
   app.patch("/api/admin/students/:id/enrollments/:enrollmentId/status", ...manageStudents, async (req, res) => {
@@ -538,26 +578,43 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
   });
 
   app.post("/api/admin/students/:id/enrollments/transfer", ...manageStudents, async (req, res) => {
-    const enrollmentId = clean(req.body.enrollmentId), classId = clean(req.body.classId), sessionId = clean(req.body.sessionId);
+    const enrollmentId = clean(req.body.enrollmentId), classId = clean(req.body.classId), sessionId = clean(req.body.sessionId), departmentId = clean(req.body.departmentId);
     if (!enrollmentId || !classId || !sessionId) return bad(res, "enrollmentId, classId, and sessionId are required.");
     try {
       const [student, previous, classRecord, session] = await Promise.all([
         prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
-        prisma.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, studentId: true, status: true, sessionId: true } }),
-        prisma.class.findUnique({ where: { id: classId }, select: { id: true } }),
+        prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { departmentAssignments: { select: { term: true, departmentId: true } } } }),
+        prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
       if (!student || !previous || previous.studentId !== req.params.id || !classRecord || !session) return res.status(404).json({ error: "Student, enrollment, class, or session not found." });
       if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot be transferred." });
       if (previous.status !== "ENROLLED") return bad(res, "Only an active enrollment can be transferred.");
       if (previous.sessionId === sessionId) return bad(res, "A transfer must use a different academic session.");
+      if (departmentId) {
+        const choice = await validateDepartmentChoice(prisma, { className: classRecord.name, term: "FIRST", departmentId });
+        if (choice.error) return bad(res, choice.error);
+      }
       const result = await prisma.$transaction(async tx => {
         const next = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status: "ENROLLED" }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        if (isTechnicalClass(classRecord.name)) {
+          const sourceAssignments = previous.departmentAssignments || [];
+          for (const term of ACADEMIC_TERMS) {
+            const sourceDepartmentId = sourceAssignments.find(assignment => assignment.term === term)?.departmentId;
+            const selectedDepartmentId = departmentId || sourceDepartmentId || "";
+            const assignmentError = departmentAssignmentError({ className: classRecord.name, term, departmentId: selectedDepartmentId });
+            if (assignmentError) throw Object.assign(new Error(assignmentError), { code: "DEPARTMENT_REQUIRED" });
+            if (selectedDepartmentId) await saveEnrollmentDepartment(tx, { enrollmentId: next.id, term, departmentId: selectedDepartmentId, actorUserId: req.user.sub, reason: clean(req.body.reason) || "Department carried forward during enrollment transfer." });
+          }
+        } else if (departmentId) throw Object.assign(new Error("Departments can only be assigned to TC enrollments."), { code: "DEPARTMENT_INVALID" });
         const prior = await tx.enrollment.update({ where: { id: previous.id }, data: { status: "WITHDRAWN" } });
         return { previous: prior, current: next };
       });
       return res.status(201).json(result);
-    } catch (error) { return apiError(res, error, "ADMIN ENROLLMENT TRANSFER ERROR"); }
+    } catch (error) {
+      if (["DEPARTMENT_REQUIRED", "DEPARTMENT_INVALID", "DEPARTMENT_CHANGE_REASON"].includes(error?.code)) return bad(res, error.message);
+      return apiError(res, error, "ADMIN ENROLLMENT TRANSFER ERROR");
+    }
   });
 
   app.get("/api/admin/sessions/:id", ...viewAcademics, async (req, res) => {

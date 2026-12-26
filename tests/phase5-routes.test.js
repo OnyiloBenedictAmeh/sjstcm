@@ -5,13 +5,13 @@ import { createServer } from "node:http";
 import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
 import { defaultSchoolSettings } from "../server/central-settings.js";
 
-const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], requirements: [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }], notOfferedSubjectIds: [], className: "JSS 1", settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], departmentAssignments: [], departmentAudits: [], targetClassName: "JSS 2", requirements: [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }], notOfferedSubjectIds: [], className: "JSS 1", settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
 let server, origin;
 const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
 const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
 const permission = key => (req, res, next) => req.user.role === "ADMIN" || (req.get("x-permissions") || "").split(",").includes(key) ? next() : res.status(403).json({ error: "Forbidden" });
 const prisma = {
-  $transaction: async callback => callback(prisma),
+  $transaction: async callback => { const snapshot = structuredClone({ decisions: state.decisions, enrollments: state.enrollments, departmentAssignments: state.departmentAssignments, departmentAudits: state.departmentAudits }); try { return await callback(prisma); } catch (error) { state.decisions = snapshot.decisions; state.enrollments = snapshot.enrollments; state.departmentAssignments = snapshot.departmentAssignments; state.departmentAudits = snapshot.departmentAudits; throw error; } },
   staffProfile: { findUnique: async () => ({ employmentStatus: state.staffStatus }) },
   student: {
     findFirst: async ({ where }) => (where.OR ? (where.OR.some(part => part.id === state.studentId || part.studentId === state.studentCode) ? { id: state.studentId } : null) : where.studentId === state.studentCode ? { id: state.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", enrollments: [{ classId: "class-1", class: { id: "class-1", name: state.className } }] } : null),
@@ -41,13 +41,20 @@ const prisma = {
   tc1CurriculumSubjectAvailability: { findMany: async ({ where }) => state.notOfferedSubjectIds.filter(subjectId => where.subjectId.in.includes(subjectId)).map(subjectId => ({ subjectId })) },
   subject: { findMany: async ({where}) => [{id:"math"}].filter(row => !where?.id?.in || where.id.in.includes(row.id)) },
   resultSubmission: { findMany: async () => [{ results: [{ studentId: state.studentId, subjectId: "math", attendance: "PRESENT", totalScore: 70 }] }] },
-  class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? state.className : "JSS 2" }) },
+  class: { findUnique: async ({ where }) => ({ id: where.id, name: where.id === "class-1" ? state.className : state.targetClassName }) },
+  department: { findUnique: async ({ where }) => where.id === "dept-1" ? { id: "dept-1", name: "Computer Department" } : null },
   enrollment: {
     findMany: async () => state.enrollments.map(row => ({ ...row, student: { id: row.studentId, studentId: state.studentCode, firstName: "Ada", middleName: null, lastName: "Example", status: "ACTIVE" } })),
-    findUnique: async ({ where }) => { const row = state.enrollments.find(item => item.id === where.id); return row ? { ...row, student: { id: row.studentId }, class: { id: row.classId }, session: { id: row.sessionId } } : null; },
+    findUnique: async ({ where }) => { const row = state.enrollments.find(item => item.id === where.id); return row ? { ...row, departmentAssignments: state.departmentAssignments.filter(item => item.enrollmentId === row.id), student: { id: row.studentId }, class: { id: row.classId }, session: { id: row.sessionId } } : null; },
     create: async ({ data }) => { const row = { id: `enrollment-${state.enrollments.length + 1}`, ...data }; state.enrollments.push(row); return row; },
     update: async ({ where, data }) => Object.assign(state.enrollments.find(item => item.id === where.id), data)
   },
+  studentDepartmentAssignment: {
+    findUnique: async ({ where }) => state.departmentAssignments.find(row => row.enrollmentId === where.enrollmentId_term.enrollmentId && row.term === where.enrollmentId_term.term) || null,
+    create: async ({ data }) => { const row = { id: `assignment-${state.departmentAssignments.length + 1}`, ...data }; state.departmentAssignments.push(row); return row; },
+    update: async ({ where, data }) => Object.assign(state.departmentAssignments.find(row => row.id === where.id), data)
+  },
+  studentDepartmentAssignmentAudit: { create: async ({ data }) => { state.departmentAudits.push(data); return data; } },
   promotionDecision: { findFirst: async () => null, create: async ({ data }) => { const row = { id: `decision-${state.decisions.length + 1}`, ...data }; state.decisions.push(row); return row; } },
   resultPeriod: { findUnique: async () => ({ id: "period-1", sessionId: state.sessionId, term: state.term, settingsVersionId: state.periodVersionId, session: { id: state.sessionId, name: "2026/2027" } }) },
   classResultPublication: { findFirst: async () => ({ id: "pub-1" }) },
@@ -62,7 +69,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
-beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.className = "JSS 1"; state.requirements = [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }]; state.notOfferedSubjectIds = []; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
+beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.departmentAssignments = []; state.departmentAudits = []; state.targetClassName = "JSS 2"; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.className = "JSS 1"; state.requirements = [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }]; state.notOfferedSubjectIds = []; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
 
 function request(path, { role = "STAFF", user = "staff-1", permissions = "BURSARY_PAYMENTS_MANAGE", method = "GET", body, headers = {} } = {}) {
   return fetch(`${origin}${path}`, { method, headers: { ...(role ? { "x-role": role } : {}), "x-user": user, "x-permissions": permissions, ...(body ? { "content-type": "application/json" } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -217,4 +224,28 @@ test("manual promotion approval preserves the old enrollment and creates a new s
   assert.equal(state.enrollments[1].studentId, state.studentId);
   assert.equal(state.enrollments[1].sessionId, "session-2");
   assert.equal(state.decisions[0].action, "APPROVE");
+});
+
+test("promotion to TC1, TC2 and TC3 assigns the destination department without changing prior enrollment data", async () => {
+  for (const [index, className] of ["TC1", "TC2", "TC3"].entries()) {
+    state.decisions = []; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.departmentAssignments = []; state.targetClassName = className;
+    const response = await request("/api/admin/promotions/decisions", { role: "ADMIN", permissions: "", method: "POST", body: { enrollmentId: "enrollment-source", resultPeriodId: "period-1", action: "APPROVE", reason: "Technical placement approved", targetClassId: `tc-${index + 1}`, targetSessionId: "session-2", targetDepartmentId: "dept-1" } });
+    assert.equal(response.status, 201, `${className}: ${await response.clone().text()}`);
+    const destination = state.enrollments[1];
+    assert.equal(destination.studentId, state.studentId); assert.equal(destination.classId, `tc-${index + 1}`);
+    assert.deepEqual(state.departmentAssignments.filter(row => row.enrollmentId === destination.id).map(row => [row.term, row.departmentId]), [["FIRST", "dept-1"], ["SECOND", "dept-1"], ["THIRD", "dept-1"]]);
+    assert.equal(state.enrollments[0].status, "PROMOTED");
+  }
+});
+
+test("technical promotion carries existing term departments and rejects missing required assignments atomically", async () => {
+  state.targetClassName = "TC3";
+  state.departmentAssignments = ["FIRST", "SECOND", "THIRD"].map(term => ({ id: `source-${term}`, enrollmentId: "enrollment-source", term, departmentId: "dept-1" }));
+  const carried = await request("/api/admin/promotions/decisions", { role: "ADMIN", permissions: "", method: "POST", body: { enrollmentId: "enrollment-source", resultPeriodId: "period-1", action: "APPROVE", reason: "Technical placement approved", targetClassId: "tc-3", targetSessionId: "session-2" } });
+  assert.equal(carried.status, 201, await carried.clone().text());
+  assert.deepEqual(state.departmentAssignments.filter(row => row.enrollmentId === state.enrollments[1].id).map(row => row.departmentId), ["dept-1", "dept-1", "dept-1"]);
+
+  state.decisions = []; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.departmentAssignments = [];
+  const rejected = await request("/api/admin/promotions/decisions", { role: "ADMIN", permissions: "", method: "POST", body: { enrollmentId: "enrollment-source", resultPeriodId: "period-1", action: "APPROVE", reason: "Technical placement approved", targetClassId: "tc-3", targetSessionId: "session-2" } });
+  assert.equal(rejected.status, 400); assert.equal(state.enrollments.length, 1); assert.equal(state.decisions.length, 0);
 });

@@ -533,6 +533,7 @@ const sectionInfo = {
 function openSection(section) {
 
   if (!sectionInfo[section]) return;
+  if (!closeStudentForm()) return;
   if (section === "settings" && (currentUser?.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE"))) { showLockedDoor(); return; }
   if (section === "report-sheet" && (currentUser?.role !== "ADMIN" || !alumniCan("SYSTEM_MANAGE"))) { showLockedDoor(); return; }
 
@@ -853,8 +854,8 @@ async function loadStudents(query = "", page = studentPage) {
   try {
 
     studentPage = Math.max(1, Number(page) || 1);
-    const params = new URLSearchParams({ q: query, page: String(studentPage), pageSize: "50" });
-    const filters = { status: $("#student-status-filter")?.value, classId: $("#student-class-filter")?.value, sessionId: $("#student-session-filter")?.value, enrollmentStatus: $("#student-enrollment-filter")?.value };
+    const params = new URLSearchParams({ q: query, page: String(studentPage), pageSize: "50", sort: $("#student-sort-filter")?.value || "name" });
+    const filters = { status: $("#student-status-filter")?.value, classId: $("#student-class-filter")?.value, sessionId: $("#student-session-filter")?.value, departmentId: $("#student-department-filter")?.value, enrollmentStatus: $("#student-enrollment-filter")?.value };
     Object.entries(filters).forEach(([key, value]) => { if (value) params.set(key, value); });
     const result = await api(`/api/admin/students?${params}`);
     const students = Array.isArray(result) ? result : (result.items || []);
@@ -877,7 +878,7 @@ async function loadStudents(query = "", page = studentPage) {
         <tr>
 
           <td
-            colspan="6"
+            colspan="8"
             class="table-empty"
           >
             No students found.
@@ -891,6 +892,7 @@ async function loadStudents(query = "", page = studentPage) {
     }
 
 
+    let lastDepartmentGroup = "";
     table.innerHTML =
       students.map(student => {
 
@@ -899,6 +901,11 @@ async function loadStudents(query = "", page = studentPage) {
 
         const fullName =
           studentFullName(student);
+        const technicalClass = /^TC[123]$/i.test(enrollment?.class?.name?.replace(/\s+/g, "") || "");
+        const departmentName = enrollment?.departmentAssignments?.[0]?.department?.name || (technicalClass ? "Department Pending" : "—");
+        const groupName = `${departmentName} · ${enrollment?.class?.name || "No class"}`;
+        const groupHeader = $("#student-sort-filter")?.value === "department" && groupName !== lastDepartmentGroup ? `<tr class="student-department-group"><th colspan="8" scope="rowgroup">${escapeHTML(groupName)}</th></tr>` : "";
+        if ($("#student-sort-filter")?.value === "department") lastDepartmentGroup = groupName;
         const portalAccount = student.user;
         const canManageStudents = currentUser?.role === "ADMIN" || alumniCan("STUDENTS_MANAGE");
         const canManageAccounts = currentUser?.role === "ADMIN" || alumniCan("STUDENTS_MANAGE");
@@ -910,7 +917,7 @@ async function loadStudents(query = "", page = studentPage) {
           : `<span class="muted">Not created</span>${accountActions}`;
 
 
-        return `
+        return groupHeader + `
 
           <tr>
 
@@ -926,7 +933,6 @@ async function loadStudents(query = "", page = studentPage) {
 
             </td>
 
-
             <td>
 
               <strong>
@@ -938,7 +944,6 @@ async function loadStudents(query = "", page = studentPage) {
               </strong>
 
             </td>
-
 
             <td>
 
@@ -965,6 +970,8 @@ async function loadStudents(query = "", page = studentPage) {
               )}
 
             </td>
+
+            <td>${escapeHTML(departmentName)}</td>
 
 
             <td>
@@ -1041,7 +1048,8 @@ async function loadStudentFormOptions() {
 
   try {
 
-    const { classes = [], sessions = [] } = await api("/api/admin/students/enrollment-options");
+    const { classes = [], sessions = [], departments = [] } = await api("/api/admin/students/enrollment-options");
+    window.adminDepartments = departments;
 
 
     const classSelect =
@@ -1050,6 +1058,7 @@ async function loadStudentFormOptions() {
 
     const sessionSelect =
       $("#new-student-session");
+    const departmentSelect = $("#new-student-department");
 
 
     if (classSelect) {
@@ -1101,6 +1110,26 @@ async function loadStudentFormOptions() {
 
     }
 
+    if (departmentSelect) departmentSelect.innerHTML = '<option value="">Choose a department</option>' + departments.map(item => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.name)}</option>`).join("");
+    const updateNewStudentDepartment = () => {
+      const className = classSelect?.selectedOptions?.[0]?.textContent?.replace(/\s+/g, "") || "";
+      const term = $("#new-student-department-term")?.value || "FIRST";
+      const technical = /^TC[123]$/i.test(className);
+      const pendingAllowed = /^TC1$/i.test(className) && term === "FIRST";
+      const field = $("#new-student-department-field");
+      if (field) field.hidden = !technical;
+      const termField = $("#new-student-department-term-field");
+      if (termField) termField.hidden = !technical;
+      if (departmentSelect) {
+        departmentSelect.required = technical && !pendingAllowed;
+        if (!technical) departmentSelect.value = "";
+        departmentSelect.setCustomValidity("");
+      }
+    };
+    classSelect?.addEventListener("change", updateNewStudentDepartment);
+    $("#new-student-department-term")?.addEventListener("change", updateNewStudentDepartment);
+    updateNewStudentDepartment();
+
 
     window.adminClasses =
       classes;
@@ -1111,6 +1140,9 @@ async function loadStudentFormOptions() {
     const fill = (selector, rows, label) => { const select = $(selector); if (select) select.innerHTML = `<option value="">${label}</option>` + rows.map(row => `<option value="${escapeHTML(row.id)}">${escapeHTML(row.name)}</option>`).join(""); };
     fill("#student-class-filter", classes, "All classes");
     fill("#student-session-filter", sessions, "All sessions");
+    fill("#student-department-filter", departments, "All departments");
+    $("#student-department-filter")?.insertAdjacentHTML("beforeend", '<option value="pending">Department Pending (TC1 First Term)</option>');
+    fill("#promotion-target-department", departments, "Carry existing assignment / choose when required");
     fill("#class-session-filter", sessions, "Current session");
     fill("#bulk-account-class", classes, "Choose a class");
     fill("#bulk-account-session", sessions, "Choose a session");
@@ -1224,12 +1256,9 @@ function openStudentForm() {
   modal.classList.remove("hidden");
 
   modal.hidden = false;
-
-
-  window.scrollTo({
-    top: 0,
-    behavior: "smooth"
-  });
+  modal.setAttribute("aria-hidden", "false");
+  document.body.classList.add("admin-modal-open");
+  form.querySelector("input:not([type=checkbox]), select, textarea")?.focus({ preventScroll: true });
 }
 
 
@@ -1239,12 +1268,23 @@ function closeStudentForm() {
     $("#add-student-modal");
 
 
-  if (!modal) return;
+  if (!modal) return true;
+  const form = $("#add-student-form");
+  if (form?.dataset.submitting === "true") return false;
+  const hasEnteredValues = form && [...form.elements].some(field => {
+    if (!field.name || field.name === "provisionPortalAccount" || field.type === "submit" || field.type === "button") return false;
+    return field.type === "file" ? Boolean(field.files?.length) : Boolean(String(field.value || "").trim());
+  });
+  if (hasEnteredValues && !window.confirm("Discard the unsaved student details?")) return false;
 
 
   modal.classList.add("hidden");
 
   modal.hidden = true;
+  modal.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("admin-modal-open");
+  $("#add-student-button")?.focus({ preventScroll: true });
+  return true;
 }
 
 
@@ -1267,6 +1307,14 @@ $("#cancel-add-student")
     "click",
     closeStudentForm
   );
+
+$("#add-student-modal")?.addEventListener("click", event => {
+  if (event.target === event.currentTarget) closeStudentForm();
+});
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("#add-student-modal")?.classList.contains("hidden")) closeStudentForm();
+});
 
 
 // ============================================================
@@ -1935,7 +1983,7 @@ $("#student-search")
     }
   );
 
-["#student-status-filter", "#student-class-filter", "#student-session-filter", "#student-enrollment-filter"].forEach(selector => $(selector)?.addEventListener("change", () => { studentPage = 1; loadStudents($("#student-search")?.value.trim() || "", studentPage); }));
+["#student-status-filter", "#student-class-filter", "#student-session-filter", "#student-department-filter", "#student-sort-filter", "#student-enrollment-filter"].forEach(selector => $(selector)?.addEventListener("change", () => { studentPage = 1; loadStudents($("#student-search")?.value.trim() || "", studentPage); }));
 $("#class-session-filter")?.addEventListener("change", () => loadClasses());
 $("#refresh-classes")?.addEventListener("click", () => loadClasses().then(() => showToast("Classes refreshed.")).catch(error => showToast(error.message, "error")));
 $("#students-table-body")?.addEventListener("click", event => { if (event.target.closest("[data-retry='students']")) loadStudents($("#student-search")?.value || "", studentPage); });
@@ -1995,10 +2043,67 @@ async function openAdminStudentProfile(id) {
   modal.classList.remove("hidden"); content.innerHTML = '<p class="loading-state">Loading student record…</p>';
   try {
     const student = await api(`/api/admin/students/${encodeURIComponent(id)}`); setElementText("#student-profile-admin-title", `${studentFullName(student)} · ${student.studentId}`);
-    const opts = window.adminClasses || []; const sessions = window.adminSessions || [];
+    const opts = window.adminClasses || []; const sessions = window.adminSessions || []; const departments = window.adminDepartments || [];
     const enrollment = student.currentEnrollment;
-    content.innerHTML = `<div class="student-profile-summary">${student.photoUrl ? `<img src="${escapeHTML(student.photoUrl)}" alt="Student photograph">` : ""}<div><p><strong>Status:</strong> ${escapeHTML(student.status)}</p><p><strong>Email:</strong> ${escapeHTML(student.email || "—")}</p><p><strong>Phone:</strong> ${escapeHTML(student.phone || "—")}</p><p><strong>Portal account:</strong> ${student.hasPortalAccount ? "Linked" : "Not linked"}</p><p><strong>Current enrollment:</strong> ${enrollment ? `${escapeHTML(enrollment.class.name)} · ${escapeHTML(enrollment.session.name)}` : "None"}</p></div></div><h3>Enrollment history</h3>${student.enrollments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Class</th><th>Status</th><th></th></tr></thead><tbody>${student.enrollments.map(e => `<tr><td>${escapeHTML(e.session.name)}</td><td>${escapeHTML(e.class.name)}</td><td>${escapeHTML(e.status)}${e.session.isCurrent && e.status === "ENROLLED" ? " · Current" : ""}</td><td>${alumniCan("STUDENTS_MANAGE") ? `<select data-enrollment-status="${escapeHTML(e.id)}">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(s => `<option ${s === e.status ? "selected" : ""}>${s}</option>`).join("")}</select><button class="button secondary" data-save-enrollment="${escapeHTML(e.id)}">Save</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No enrollment history.</p>'}${alumniCan("STUDENTS_MANAGE") ? `<h3>Add enrollment</h3><form id="admin-enrollment-form" class="form-grid"><label>Class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Session<select name="sessionId" required><option value="">Select session</option>${sessions.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Status<select name="status">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(x => `<option>${x}</option>`).join("")}</select></label><button class="button" type="submit">Add enrollment</button></form>${enrollment ? `<h3>Record transfer</h3><form id="admin-transfer-form" class="form-grid"><input type="hidden" name="enrollmentId" value="${escapeHTML(enrollment.id)}"><label>New class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>New session<select name="sessionId" required><option value="">Select session</option>${sessions.filter(x => x.id !== enrollment.sessionId).map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><button class="button secondary" type="submit">Record transfer</button></form>` : ""}` : ""}${student.academicRecords ? `<h3>Academic records</h3>${student.academicRecords.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th></tr></thead><tbody>${student.academicRecords.map(r => `<tr><td>${escapeHTML(r.session.name)}</td><td>${escapeHTML(r.subject)}</td><td>${escapeHTML(r.caScore ?? "—")}</td><td>${escapeHTML(r.examScore ?? "—")}</td><td>${escapeHTML(r.totalScore ?? "—")}</td><td>${escapeHTML(r.grade ?? "—")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No academic records.</p>'} ` : ""}<p id="profile-operation-status" class="form-status" role="status"></p>`;
-    if (student.status === "INACTIVE") content.querySelectorAll("#admin-enrollment-form,#admin-transfer-form,[data-save-enrollment]").forEach(node => node.remove());
+    content.innerHTML = `<div class="student-profile-summary">${student.photoUrl ? `<img src="${escapeHTML(student.photoUrl)}" alt="Student photograph">` : ""}<div><p><strong>Status:</strong> ${escapeHTML(student.status)}</p><p><strong>Email:</strong> ${escapeHTML(student.email || "—")}</p><p><strong>Phone:</strong> ${escapeHTML(student.phone || "—")}</p><p><strong>Portal account:</strong> ${student.hasPortalAccount ? "Linked" : "Not linked"}</p><p><strong>Current enrollment:</strong> ${enrollment ? `${escapeHTML(enrollment.class.name)} · ${escapeHTML(enrollment.session.name)}` : "None"}</p></div></div><h3>Enrollment history</h3>${student.enrollments.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Class</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>${student.enrollments.map(e => `<tr><td>${escapeHTML(e.session.name)}</td><td>${escapeHTML(e.class.name)}</td><td>${escapeHTML(e.departmentAssignments?.[0]?.department?.name || "Department Pending")}</td><td>${escapeHTML(e.status)}${e.session.isCurrent && e.status === "ENROLLED" ? " · Current" : ""}</td><td>${alumniCan("STUDENTS_MANAGE") ? `<select data-enrollment-status="${escapeHTML(e.id)}">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(s => `<option ${s === e.status ? "selected" : ""}>${s}</option>`).join("")}</select><button class="button secondary" data-save-enrollment="${escapeHTML(e.id)}">Save</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No enrollment history.</p>'}${alumniCan("STUDENTS_MANAGE") ? `<h3>Add enrollment</h3><form id="admin-enrollment-form" class="form-grid"><label>Class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Department<select name="departmentId"><option value="">Department Pending (TC1 First Term)</option>${departments.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Session<select name="sessionId" required><option value="">Select session</option>${sessions.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>Status<select name="status">${["ENROLLED","PROMOTED","COMPLETED","WITHDRAWN"].map(x => `<option>${x}</option>`).join("")}</select></label><button class="button" type="submit">Add enrollment</button></form>${enrollment ? `<h3>Record transfer</h3><form id="admin-transfer-form" class="form-grid"><input type="hidden" name="enrollmentId" value="${escapeHTML(enrollment.id)}"><label>New class<select name="classId" required><option value="">Select class</option>${opts.map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><label>New session<select name="sessionId" required><option value="">Select session</option>${sessions.filter(x => x.id !== enrollment.sessionId).map(x => `<option value="${escapeHTML(x.id)}">${escapeHTML(x.name)}</option>`).join("")}</select></label><button class="button secondary" type="submit">Record transfer</button></form>` : ""}` : ""}${student.academicRecords ? `<h3>Academic records</h3>${student.academicRecords.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Session</th><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th></tr></thead><tbody>${student.academicRecords.map(r => `<tr><td>${escapeHTML(r.session.name)}</td><td>${escapeHTML(r.subject)}</td><td>${escapeHTML(r.caScore ?? "—")}</td><td>${escapeHTML(r.examScore ?? "—")}</td><td>${escapeHTML(r.totalScore ?? "—")}</td><td>${escapeHTML(r.grade ?? "—")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No academic records.</p>'} ` : ""}<p id="profile-operation-status" class="form-status" role="status"></p>`;
+    const configureEnrollmentDepartment = form => {
+      if (!form) return;
+      const classSelect = form.elements.classId;
+      const departmentSelect = form.elements.departmentId;
+      if (!classSelect || !departmentSelect) return;
+      let termSelect = form.elements.term;
+      if (!termSelect && form.id === "admin-enrollment-form") {
+        const label = document.createElement("label"); label.innerHTML = '<span>Department term</span><select name="term"><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select>';
+        departmentSelect.closest("label")?.before(label); termSelect = form.elements.term;
+      }
+      const update = () => {
+        const className = classSelect.selectedOptions?.[0]?.textContent?.replace(/\s+/g, "") || "";
+        const technical = /^TC[123]$/i.test(className), term = termSelect?.value || "FIRST";
+        const pendingAllowed = /^TC1$/i.test(className) && term === "FIRST" && form.id === "admin-enrollment-form";
+        departmentSelect.closest("label").hidden = !technical;
+        if (termSelect) termSelect.closest("label").hidden = !technical;
+        departmentSelect.required = technical && !pendingAllowed;
+        if (!technical) departmentSelect.value = "";
+      };
+      classSelect.addEventListener("change", update); termSelect?.addEventListener("change", update); update();
+    };
+    const fillDepartmentSelect = select => {
+      if (!select) return;
+      const selected = select.value;
+      select.innerHTML = '<option value="">Choose a department</option>' + departments.map(row => `<option value="${escapeHTML(row.id)}">${escapeHTML(row.name)}</option>`).join("");
+      select.value = selected;
+    };
+    fillDepartmentSelect(content.querySelector("#admin-enrollment-form [name=departmentId]"));
+    configureEnrollmentDepartment(content.querySelector("#admin-enrollment-form"));
+    const transferForm = content.querySelector("#admin-transfer-form");
+    if (transferForm) {
+      const departmentLabel = document.createElement("label"); departmentLabel.innerHTML = '<span>Technical College department</span><select name="departmentId"><option value="">Carry forward existing department</option></select>';
+      transferForm.querySelector("[name=sessionId]")?.closest("label")?.before(departmentLabel);
+      fillDepartmentSelect(departmentLabel.querySelector("select"));
+      configureEnrollmentDepartment(transferForm);
+    }
+    student.enrollments.forEach((row, index) => {
+      const tableRow = content.querySelectorAll(".data-table tbody tr")[index];
+      const cell = tableRow?.children[2];
+      if (!cell) return;
+      const isTechnical = /^TC[123]$/i.test(row.class?.name?.replace(/\s+/g, "") || "");
+      const assignmentName = term => row.departmentAssignments?.find(item => item.term === term)?.department?.name || (isTechnical ? "Department Pending" : "—");
+      cell.innerHTML = `<small>First: ${escapeHTML(assignmentName("FIRST"))}</small><small>Second: ${escapeHTML(assignmentName("SECOND"))}</small><small>Third: ${escapeHTML(assignmentName("THIRD"))}</small>`;
+      if (!isTechnical || !alumniCan("STUDENTS_MANAGE")) return;
+      const editor = document.createElement("div"); editor.className = "enrollment-department-editor";
+      editor.innerHTML = '<select data-department-term aria-label="Department assignment term"><option value="FIRST">First term</option><option value="SECOND">Second term</option><option value="THIRD">Third term</option></select><select data-department-choice aria-label="Department"><option value="">Department Pending</option>' + departments.map(item => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.name)}</option>`).join("") + '</select><button class="button secondary" type="button" data-save-department>Save department</button>';
+      cell.append(editor);
+      const termSelect = editor.querySelector("[data-department-term]"), departmentSelect = editor.querySelector("[data-department-choice]");
+      const sync = () => { departmentSelect.value = row.departmentAssignments?.find(item => item.term === termSelect.value)?.departmentId || ""; };
+      termSelect.addEventListener("change", sync); sync();
+      editor.querySelector("[data-save-department]").addEventListener("click", async event => {
+        const term = termSelect.value, departmentId = departmentSelect.value;
+        const reason = window.prompt("Reason for this department assignment or change:", "Department assignment reviewed by Admin.");
+        if (!reason || reason.trim().length < 4 || reason.trim().length > 1000) return;
+        await window.AdminAction.run({ lockElement: event.currentTarget, statusElement: $("#profile-operation-status"), actionName: "enrollment department assignment", operation: () => api(`/api/admin/students/${encodeURIComponent(id)}/enrollments/${encodeURIComponent(row.id)}/department`, { method: "PATCH", body: JSON.stringify({ term, departmentId, reason: reason.trim() }) }), successMessage: "Department assignment saved.", refresh: async () => { await openAdminStudentProfile(id); await loadStudents($("#student-search")?.value || "", studentPage); } });
+      });
+    });
+    if (student.status === "INACTIVE") content.querySelectorAll("#admin-enrollment-form,#admin-transfer-form,[data-save-enrollment],[data-save-department]").forEach(node => node.remove());
     if (student.archiveWorkflowReady && currentUser?.role === "ADMIN" && alumniCan("STUDENTS_MANAGE")) {
       const archiveBox = document.createElement("section"); archiveBox.className = "panel"; archiveBox.setAttribute("aria-label", "Duplicate profile archive");
       archiveBox.innerHTML = student.archive && !student.archive.restoredAt ? `<p><strong>Archived duplicate profile.</strong> Existing academic, enrollment, payment and account history remains linked.</p><button class="button secondary" type="button" data-restore-student-archive>Restore profile</button>` : `<p>Archive this profile only after confirming that it is a duplicate of the canonical profile. All existing linked records will remain attached.</p><button class="button secondary" type="button" data-archive-student-profile>Archive duplicate profile</button>`;
@@ -6164,7 +6269,7 @@ function initializeResultUI() {
     const action = button.dataset.promotionAction, reason = window.prompt("Reason for " + button.dataset.promotionAction.toLowerCase() + " decision:");
     if (!reason || reason.trim().length < 4) return showToast("A decision reason is required.", "error");
     const body = { enrollmentId: button.dataset.enrollment, resultPeriodId: $("#promotion-period-select").value, action, reason };
-    if (action === "APPROVE") { body.targetClassId = $("#promotion-target-class").value; body.targetSessionId = $("#promotion-target-session").value; }
+    if (action === "APPROVE") { body.targetClassId = $("#promotion-target-class").value; body.targetSessionId = $("#promotion-target-session").value; body.targetDepartmentId = $("#promotion-target-department")?.value || ""; }
     await window.AdminAction.run({ lockElement: button, statusElement: $("#promotion-candidates-status"), actionName: "promotion decision", operation: () => api("/api/admin/promotions/decisions", { method: "POST", body: JSON.stringify(body) }), successMessage: "Promotion decision saved.", refresh: loadPromotionCandidates });
   });
   if (canSettings) loadPhase5Data().catch(error => setMessage("#result-card-settings-status", error.message, "error"));
@@ -6238,8 +6343,8 @@ async function initializeResultData() {
 }
 
 function initializeMarksheetControls() {
-  const sessionSelect = $("#marksheet-session"), classSelect = $("#marksheet-class");
-  if (!sessionSelect || !classSelect) return;
+  const sessionSelect = $("#marksheet-session"), classSelect = $("#marksheet-class"), termSelect = $("#marksheet-term");
+  if (!sessionSelect || !classSelect || !termSelect) return;
   const sessions = currentUser?.role === "ADMIN" ? (window.adminSessions || []) : [...new Map(resultState.assignments.map(row => [row.sessionId, row.session])).values()];
   const classes = currentUser?.role === "ADMIN" ? (window.adminClasses || []) : [...new Map(resultState.assignments.map(row => [row.classId, row.class])).values()];
   setSelectOptions(sessionSelect, sessions, row => row.name, "Choose a session");
@@ -6248,20 +6353,42 @@ function initializeMarksheetControls() {
   const keepClass = resultState.assignments.find(row => row.id === $("#teacher-assignment-select")?.value)?.classId;
   if (keepSession) sessionSelect.value = keepSession;
   if (keepClass) classSelect.value = keepClass;
+  const refreshSubjects = () => loadMarksheetSubjects().catch(error => setMessage("#marksheet-status", error.message, "error"));
+  sessionSelect.onchange = refreshSubjects;
+  classSelect.onchange = refreshSubjects;
+  termSelect.onchange = refreshSubjects;
+  refreshSubjects();
 }
 
-$("#marksheet-download")?.addEventListener("click", async () => {
+async function loadMarksheetSubjects() {
+  const select = $("#marksheet-subject"), classId = $("#marksheet-class")?.value, sessionId = $("#marksheet-session")?.value, term = $("#marksheet-term")?.value;
+  if (!select) return;
+  const previous = select.value;
+  if (!classId || !sessionId || !term) { setSelectOptions(select, [], row => row.name, "Choose a subject"); return; }
+  const query = new URLSearchParams({ classId, sessionId, term });
+  const subjects = await api(`/api/teacher/results/marksheet/subjects?${query}`);
+  setSelectOptions(select, subjects, row => row.name, subjects.length ? "Choose a subject" : "No registered subjects");
+  if (subjects.some(subject => subject.id === previous)) select.value = previous;
+}
+
+async function downloadMarksheet(subjectId = "") {
   const classId = $("#marksheet-class")?.value, sessionId = $("#marksheet-session")?.value, term = $("#marksheet-term")?.value;
   if (!classId || !sessionId || !term) return setMessage("#marksheet-status", "Choose a session, class and term.", "error");
+  if (subjectId && !$("#marksheet-subject")?.value) return setMessage("#marksheet-status", "Choose a subject.", "error");
   try {
     const query = new URLSearchParams({ classId, sessionId, term });
+    if (subjectId) query.set("subjectId", subjectId);
     const response = await fetch(`/api/teacher/results/marksheet?${query}`, { credentials: "include" });
     if (!response.ok) { let payload = {}; try { payload = await response.json(); } catch {} throw new Error(payload.error || "Unable to download marksheet."); }
     const blob = await response.blob(), url = URL.createObjectURL(blob), link = document.createElement("a");
-    link.href = url; link.download = `SJSTCM-${classId}-${term}-marksheet.xlsx`; link.click(); URL.revokeObjectURL(url);
-    setMessage("#marksheet-status", "Excel marksheet downloaded.", "success");
+    const disposition = response.headers.get("content-disposition") || "", encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1], quotedName = disposition.match(/filename="([^"]+)"/i)?.[1];
+    link.href = url; link.download = encodedName ? decodeURIComponent(encodedName) : quotedName || `SJSTCM-${classId}-${term}-marksheet.xlsx`; link.click(); URL.revokeObjectURL(url);
+    setMessage("#marksheet-status", subjectId ? "Subject Excel marksheet downloaded." : "Class-wide Excel marksheet downloaded.", "success");
   } catch (error) { setMessage("#marksheet-status", error.message, "error"); }
-});
+}
+
+$("#marksheet-download")?.addEventListener("click", () => downloadMarksheet());
+$("#marksheet-subject-download")?.addEventListener("click", () => downloadMarksheet($("#marksheet-subject")?.value || ""));
 
 $("#marksheet-upload-form")?.addEventListener("submit", async event => {
   event.preventDefault();
@@ -6271,9 +6398,9 @@ $("#marksheet-upload-form")?.addEventListener("submit", async event => {
     const body = new FormData(); body.append("workbook", file);
     const preview = await api("/api/teacher/results/marksheet/preview", { method: "POST", body });
     const rejectedHtml = preview.rejected.map(row => `<tr><td>${row.row ?? "—"}</td><td>${escapeHTML(row.studentId || "—")}</td><td>Rejected</td><td>${escapeHTML(row.reasons.join(" "))}</td></tr>`).join("");
-    const acceptedHtml = preview.accepted.map(row => `<tr><td>${row.row}</td><td>${escapeHTML(row.studentId)}</td><td>Accepted · ${row.subjects.length} subject(s)</td><td>${escapeHTML(row.subjects.map(subject => `${subject.subjectId}: CA ${subject.caTotal}/40, Exam ${subject.exam}/60, Total ${subject.total}/100`).join("; "))}</td></tr>`).join("");
+    const acceptedHtml = preview.accepted.map(row => `<tr><td>${row.row}</td><td>${escapeHTML(row.studentId)}</td><td>${escapeHTML(row.status || "Accepted")} · ${row.subjects.length} subject(s)</td><td>${escapeHTML(row.subjects.map(subject => subject.changedFields ? `${subject.subjectId}: ${subject.changedFields.length ? `updated ${subject.changedFields.join(", ")}` : "no score cells changed"}` : `${subject.subjectId}: CA ${subject.caTotal}/40, Exam ${subject.exam}/60, Total ${subject.total}/100`).join("; "))}</td></tr>`).join("");
     const warningHtml = preview.warnings.map(row => `<tr><td>${row.row}</td><td>${escapeHTML(row.studentId)}</td><td>Warning</td><td>${escapeHTML(row.reason)}</td></tr>`).join("");
-    host.innerHTML = `<h4>Import preview · ${escapeHTML(preview.class)} · ${escapeHTML(preview.session)} · ${escapeHTML(preview.term)}</h4><p>${preview.accepted.length} accepted student row(s); ${preview.rejected.length} rejected row(s); ${preview.warnings.length} warning(s).</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student ID</th><th>Status</th><th>Details</th></tr></thead><tbody>${acceptedHtml}${rejectedHtml}${warningHtml}</tbody></table></div>${preview.canConfirm ? `<button class="button" type="button" data-marksheet-confirm="${escapeHTML(preview.previewToken)}">Confirm import as drafts</button><p class="muted">For confirmation, the same workbook is uploaded again and checked against current records.</p>` : "<p class=\"form-status\">Correct rejected rows and upload the workbook again. No scores have been imported.</p>"}`;
+    host.innerHTML = `<h4>Import preview · ${escapeHTML(preview.subject || "Class-wide")}${preview.subject ? " · " : " · "}${escapeHTML(preview.class)} · ${escapeHTML(preview.session)} · ${escapeHTML(preview.term)}</h4><p>${preview.summary?.updatedRows ?? preview.accepted.length} updated row(s); ${preview.summary?.unchangedRows ?? 0} unchanged row(s); ${preview.rejected.length} rejected row(s); ${preview.warnings.length} warning(s).</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student ID</th><th>Status</th><th>Details</th></tr></thead><tbody>${acceptedHtml}${rejectedHtml}${warningHtml}</tbody></table></div>${preview.canConfirm ? `<button class="button" type="button" data-marksheet-confirm="${escapeHTML(preview.previewToken)}">Confirm import as drafts</button><p class="muted">For confirmation, the same workbook is uploaded again and checked against current records.</p>` : "<p class=\"form-status\">Correct rejected rows and upload the workbook again. No scores have been imported.</p>"}`;
     setMessage("#marksheet-status", "Preview ready. Confirm only after reviewing every accepted score and warning.", "success");
   } catch (error) { host.innerHTML = ""; setMessage("#marksheet-status", error.message, "error"); }
 });

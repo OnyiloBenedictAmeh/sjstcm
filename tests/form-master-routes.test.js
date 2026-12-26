@@ -137,6 +137,13 @@ test("Form Master authorization is current, permissioned and isolated to assigne
   assert.equal((await call("/api/form-master/classes/c2/sessions/y1/roster", "other")).status, 200);
 });
 
+test("Form Master cannot create or assign a Technical College roster without department data", async () => {
+  db.class.push({ id: "tc2", name: "TC2" });
+  assert.equal((await call("/api/admin/form-master/assignments", "admin", "POST", { staffProfileId: "p1", classId: "tc2", sessionId: "y1" })).status, 409);
+  assert.equal((await call("/api/form-master/classes/tc2/sessions/y1/roster", "fm")).status, 403);
+  assert.equal(db.enrollment.some(row => row.classId === "tc2"), false);
+});
+
 test("existing students match by permanent ID or email and enrollment never changes their ID", async () => {
   const path = "/api/form-master/classes/c1/sessions/y1/import";
   const response = await call(path, "fm", "POST", { csvText: "First Name,Last Name,Student ID\nAda,Okafor,SJ-100\n" });

@@ -2,6 +2,7 @@ import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveS
 import { registerAnnualReportRoutes } from "./annual-report-routes.js";
 import { loadTermClassResults } from "./term-class-ranking.js";
 import { getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
+import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
@@ -267,7 +268,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     const { enrollmentId, resultPeriodId, action } = req.body || {}, reason = clean(req.body?.reason);
     if (!enrollmentId || !resultPeriodId || !["APPROVE", "WITHHOLD", "DEFER"].includes(action) || reason.length > 1000) return fail(res, "Choose an enrollment, result period and decision; provide a reason no longer than 1000 characters.");
     try {
-      const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true } });
+      const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true, departmentAssignments: { select: { term: true, departmentId: true } } } });
       const period = await prisma.resultPeriod.findUnique({ where: { id: resultPeriodId } });
       if (!enrollment || !period || enrollment.sessionId !== period.sessionId) return fail(res, "Enrollment and approved result period do not match.", 409);
       const policy = await promotionPolicyForPeriod(period);
@@ -285,10 +286,18 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.filter(row => !excluded.includes(row.subjectId) && !(row.scopeKey === "TC1_FIRST_COMPULSORY" && notOfferedSubjectIds.has(row.subjectId))).map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
       if (action === "APPROVE" && policy.reviewSettings?.allowOverride === false && assessment.eligibility !== "ELIGIBLE") return fail(res, "This policy does not allow approval when results are ineligible or require review.", 409);
       const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
+      let targetDepartmentId = "";
       if (action === "APPROVE") {
         const targetClassId = clean(req.body?.targetClassId), targetSessionId = clean(req.body?.targetSessionId);
         if (!targetClassId || !targetSessionId || targetSessionId === enrollment.sessionId) return fail(res, "Approval requires a destination class and a different academic session.");
         data.targetClassId = targetClassId; data.targetSessionId = targetSessionId;
+        const targetClass = await prisma.class.findUnique({ where: { id: targetClassId }, select: { id: true, name: true } });
+        if (!targetClass) return fail(res, "Destination class was not found.", 404);
+        targetDepartmentId = clean(req.body?.targetDepartmentId);
+        if (targetDepartmentId) {
+          const choice = await validateDepartmentChoice(prisma, { className: targetClass.name, term: "FIRST", departmentId: targetDepartmentId });
+          if (choice.error) return fail(res, choice.error);
+        }
       }
       const decision = await prisma.$transaction(async tx => {
         if (action === "APPROVE") {
@@ -296,12 +305,21 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
           const klass = await tx.class.findUnique({ where: { id: data.targetClassId } });
           if (!target || !klass) throw new Error("TARGET_NOT_FOUND");
           const newEnrollment = await tx.enrollment.create({ data: { studentId: enrollment.studentId, classId: data.targetClassId, sessionId: data.targetSessionId, status: "ENROLLED" } });
+          if (isTechnicalClass(klass.name)) {
+            for (const term of ACADEMIC_TERMS) {
+              const sourceDepartmentId = enrollment.departmentAssignments?.find(item => item.term === term)?.departmentId;
+              const departmentId = targetDepartmentId || sourceDepartmentId || "";
+              const assignmentError = departmentAssignmentError({ className: klass.name, term, departmentId });
+              if (assignmentError) throw Object.assign(new Error(assignmentError), { code: "TARGET_DEPARTMENT_REQUIRED" });
+              if (departmentId) await saveEnrollmentDepartment(tx, { enrollmentId: newEnrollment.id, term, departmentId, actorUserId: req.user.sub, reason: "Department carried forward during promotion." });
+            }
+          } else if (targetDepartmentId) throw Object.assign(new Error("Departments can only be assigned to TC enrollments."), { code: "TARGET_DEPARTMENT_INVALID" });
           data.targetEnrollmentId = newEnrollment.id;
           await tx.enrollment.update({ where: { id: enrollment.id }, data: { status: "PROMOTED" } });
         }
         return tx.promotionDecision.create({ data });
       });
       return res.status(201).json({ decision, assessment });
-    } catch (error) { return fail(res, error?.code === "P2002" ? "Student already has an enrollment in the destination session." : error?.message === "TARGET_NOT_FOUND" ? "Destination class or session not found." : "Unable to save promotion decision.", error?.code === "P2002" ? 409 : error?.message === "TARGET_NOT_FOUND" ? 404 : 500); }
+    } catch (error) { return fail(res, error?.code === "P2002" ? "Student already has an enrollment in the destination session." : error?.message === "TARGET_NOT_FOUND" ? "Destination class or session not found." : ["TARGET_DEPARTMENT_REQUIRED", "TARGET_DEPARTMENT_INVALID"].includes(error?.code) ? error.message : "Unable to save promotion decision.", error?.code === "P2002" ? 409 : error?.message === "TARGET_NOT_FOUND" ? 404 : ["TARGET_DEPARTMENT_REQUIRED", "TARGET_DEPARTMENT_INVALID"].includes(error?.code) ? 400 : 500); }
   });
 }

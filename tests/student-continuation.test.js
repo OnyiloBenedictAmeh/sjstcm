@@ -4,7 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { registerMainAdminRoutes } from "../server/main-admin-routes.js";
 
-const state = { students: [], classes: [], sessions: [], departments: [], enrollments: [], continuations: [], academicRecords: [], failContinuation: false };
+const state = { students: [], classes: [], sessions: [], departments: [], enrollments: [], departmentAssignments: [], continuations: [], academicRecords: [], failContinuation: false };
 let server, origin;
 const student = { id: "student-1", studentId: "SJ-001", firstName: "Ada", middleName: "Grace", lastName: "Okafor", status: "ACTIVE", userId: "portal-user" };
 const matches = (row, where = {}) => Object.entries(where).every(([key, expected]) => {
@@ -34,6 +34,10 @@ const prisma = {
       state.enrollments.push(row); return structuredClone(row);
     }
   },
+  studentDepartmentAssignment: {
+    findUnique: async ({ where }) => structuredClone(state.departmentAssignments.find(row => row.enrollmentId === where.enrollmentId_term.enrollmentId && row.term === where.enrollmentId_term.term) || null),
+    create: async ({ data }) => { const row = { id: `department-assignment-${state.departmentAssignments.length + 1}`, ...data }; state.departmentAssignments.push(row); return structuredClone(row); }
+  },
   studentContinuation: {
     findMany: async ({ where = {} } = {}) => structuredClone(state.continuations.filter(row => matches(row, where)).map(row => ({ ...row, targetEnrollment: state.enrollments.find(enrollment => enrollment.id === row.targetEnrollmentId) }))),
     create: async ({ data }) => {
@@ -44,9 +48,9 @@ const prisma = {
   },
   $queryRaw: async () => [],
   $transaction: async callback => {
-    const snapshot = structuredClone({ enrollments: state.enrollments, continuations: state.continuations });
+    const snapshot = structuredClone({ enrollments: state.enrollments, departmentAssignments: state.departmentAssignments, continuations: state.continuations });
     try { return await callback(prisma); }
-    catch (error) { state.enrollments = snapshot.enrollments; state.continuations = snapshot.continuations; throw error; }
+    catch (error) { state.enrollments = snapshot.enrollments; state.departmentAssignments = snapshot.departmentAssignments; state.continuations = snapshot.continuations; throw error; }
   }
 };
 const auth = (req, res, next) => {
@@ -69,7 +73,7 @@ beforeEach(() => {
   state.sessions = [{ id: "session-1", name: "2025/2026", startDate: new Date("2025-09-01") }, { id: "session-2", name: "2026/2027", startDate: new Date("2026-09-01") }];
   state.departments = [{ id: "building", name: "Building Department" }, { id: "computer", name: "Computer Department" }];
   state.enrollments = [{ id: "source-enrollment", studentId: student.id, classId: "jss3", sessionId: "session-1", status: "COMPLETED", createdAt: new Date("2026-06-01") }];
-  state.continuations = []; state.academicRecords = [{ id: "old-result", studentId: student.id, totalScore: 88 }]; state.failContinuation = false;
+  state.departmentAssignments = []; state.continuations = []; state.academicRecords = [{ id: "old-result", studentId: student.id, totalScore: 88 }]; state.failContinuation = false;
 });
 const call = (path, role = "ADMIN", body, actor = "admin-1", permission = true) => fetch(origin + path, { method: body ? "POST" : "GET", headers: { "x-role": role, "x-actor": actor, ...(permission ? { "x-permission": "yes" } : {}), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
 const valid = { studentId: student.id, sessionId: "session-2", departmentId: "building", transitionDate: "2026-09-01", reason: "Approved JSS3 to TC1 continuation" };
@@ -89,12 +93,13 @@ test("Admin continues the existing JSS3 student into TC1 and preserves profile, 
   assert.deepEqual(state.academicRecords, [{ id: "old-result", studentId: student.id, totalScore: 88 }]);
   assert.equal(state.continuations.length, 1); assert.equal(state.continuations[0].authorizedByUserId, "admin-1");
   assert.equal(result.departmentPending, true);
+  assert.deepEqual(state.departmentAssignments.map(row => [row.enrollmentId, row.term, row.departmentId]), [[result.enrollment.id, "SECOND", "building"], [result.enrollment.id, "THIRD", "building"]]);
 });
 
 test("exact retries replay the continuation; different duplicate requests are rejected", async () => {
   const first = await call("/api/admin/student-continuations", "ADMIN", valid); assert.equal(first.status, 201);
   const retry = await call("/api/admin/student-continuations", "ADMIN", valid); assert.equal(retry.status, 200);
-  assert.equal((await retry.json()).replay, true); assert.equal(state.enrollments.length, 2); assert.equal(state.continuations.length, 1);
+  assert.equal((await retry.json()).replay, true); assert.equal(state.enrollments.length, 2); assert.equal(state.continuations.length, 1); assert.equal(state.departmentAssignments.length, 2);
   const changed = await call("/api/admin/student-continuations", "ADMIN", { ...valid, reason: "Different reason" }); assert.equal(changed.status, 409);
 });
 
@@ -121,5 +126,5 @@ test("continuation transaction rolls back the destination enrollment if its reco
   state.failContinuation = true;
   const response = await call("/api/admin/student-continuations", "ADMIN", valid);
   assert.equal(response.status, 500);
-  assert.equal(state.enrollments.length, 1); assert.equal(state.continuations.length, 0);
+  assert.equal(state.enrollments.length, 1); assert.equal(state.continuations.length, 0); assert.equal(state.departmentAssignments.length, 0);
 });

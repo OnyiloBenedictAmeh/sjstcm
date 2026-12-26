@@ -1,5 +1,6 @@
 import { competitionPosition } from "./annual-report.js";
 import { getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
+import { sortStudentsByName } from "./student-name-order.js";
 
 const completeCA = result =>
   [result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].every(Number.isFinite) || Number.isFinite(result.caScore);
@@ -34,7 +35,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
         student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true } },
         departmentAssignments: { where: { term: period.term }, include: { department: { select: { id: true, name: true } } } }
       },
-      orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { studentId: "asc" } }]
+      orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }]
     }),
     prisma.classSubjectRequirement.findMany({ where: { classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, include: { subject: { select: { id: true, name: true } } } }),
     prisma.studentSubjectRegistration.findMany({ where: { classId, sessionId: period.sessionId, term: period.term, status: "REGISTERED" }, include: { subject: { select: { id: true, name: true } } } }),
@@ -146,5 +147,5 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
     student.summary.overallPosition = position == null ? null : `${ordinalClassPosition(position)} of ${rankable.length}`;
   }
 
-  return { period, class: classRecord, published: Boolean(publication), students };
+  return { period, class: classRecord, published: Boolean(publication), students: sortStudentsByName(students) };
 }
