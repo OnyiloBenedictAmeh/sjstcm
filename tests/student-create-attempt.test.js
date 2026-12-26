@@ -30,6 +30,7 @@ test("server serializes normalized same-name admissions and replays an existing 
   assert.match(server, /duplicateOverrideConfirmed/);
   assert.match(server, /studentNameContainsNullByte\(\{ firstName, middleName, lastName \}\)/);
   assert.match(server, /Names cannot contain null characters\./);
+  assert.match(server, /return res\.status\(400\)\.json\(\{ error: "Names cannot contain null characters\." \}\)/);
   assert.ok(server.indexOf("studentNameContainsNullByte({ firstName, middleName, lastName })") < server.indexOf("initialEnrollmentClass = await prisma.class.findUnique"), "invalid name bytes are rejected before database reads");
   assert.match(admin, /formData\.set\("duplicateOverrideConfirmed", "true"\)/);
   const hashedPayload = server.match(/JSON\.stringify\(\{([\s\S]*?)\}\), "utf8"\)\.digest\("hex"\)/)?.[1] || "";

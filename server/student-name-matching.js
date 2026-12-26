@@ -12,7 +12,7 @@ export const duplicateOverrideIsRecorded = (matches, reason) => !matches.length 
 
 export async function lockAndFindStudentNameMatches(tx, candidate) {
   const key = normalizeStudentName(candidate);
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+  await tx.$queryRaw`SELECT (pg_advisory_xact_lock(hashtextextended(${key}, 0)) IS NULL)::int AS "locked"`;
   const students = await tx.student.findMany({ select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, dateOfBirth: true, status: true, createdAt: true, enrollments: { include: { class: { select: { name: true } }, session: { select: { name: true } } }, orderBy: { createdAt: "desc" } } } });
   return findExactStudentNameMatches(students, candidate);
 }

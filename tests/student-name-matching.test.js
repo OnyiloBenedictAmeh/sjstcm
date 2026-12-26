@@ -26,19 +26,33 @@ test("an exact-name match proceeds only with a recorded Admin override reason", 
 
 test("advisory lock key uses normalized, PostgreSQL-safe name data", async () => {
   let lockParameter;
+  let lockResult;
   const tx = {
     async $queryRaw(strings, ...values) {
-      assert.match(strings.join("?"), /pg_advisory_xact_lock\(hashtextextended\(\?, 0\)\)/);
+      assert.match(strings.join("?"), /SELECT \(pg_advisory_xact_lock\(hashtextextended\(\?, 0\)\) IS NULL\)::int AS "locked"/);
       lockParameter = values[0];
-      return [];
+      lockResult = [{ locked: 1 }];
+      return lockResult;
     },
     student: { async findMany() { return [profile("SJ-1", "Ada", "Grace", "Okafor", "JSS 1")]; } }
   };
   const matches = await lockAndFindStudentNameMatches(tx, { firstName: " ADA ", middleName: " Grace  ", lastName: "OKAFOR" });
+  assert.equal(Number.isInteger(lockResult[0].locked), true, "the lock query returns a Prisma-supported integer scalar");
   assert.equal(typeof lockParameter, "string");
   assert.equal(lockParameter.includes("\u0000"), false);
   assert.deepEqual(matches.map(row => row.studentId), ["SJ-1"]);
   assert.deepEqual(JSON.parse(lockParameter), ["ada", "grace", "okafor"]);
+});
+
+test("different normalized names produce separate advisory-lock keys", async () => {
+  const keys = [];
+  const tx = {
+    async $queryRaw(_strings, key) { keys.push(key); return [{ locked: 1 }]; },
+    student: { async findMany() { return []; } }
+  };
+  await lockAndFindStudentNameMatches(tx, { firstName: "Ada", middleName: "Grace", lastName: "Okafor" });
+  await lockAndFindStudentNameMatches(tx, { firstName: "Ada", middleName: "Joy", lastName: "Okafor" });
+  assert.notEqual(keys[0], keys[1]);
 });
 
 test("null-byte names are rejected before they can reach a database parameter", () => {
@@ -52,14 +66,15 @@ test("concurrent exact-name creation serializes on the normalized advisory lock"
   const makeTx = () => {
     let releaseLock;
     return {
-      async $queryRaw(_strings, key) {
+      async $queryRaw(strings, key) {
+        assert.match(strings.join("?"), /pg_advisory_xact_lock\(hashtextextended\(\?, 0\)\) IS NULL/);
         const previous = tails.get(key) || Promise.resolve();
         let release;
         const held = new Promise(resolve => { release = resolve; });
         tails.set(key, previous.then(() => held));
         await previous;
         releaseLock = release;
-        return [];
+        return [{ locked: 1 }];
       },
       student: {
         async findMany() { return students.slice(); },
