@@ -91,6 +91,11 @@ test("official report renderer preserves all supplied subjects and printable pag
   assert.doesNotMatch(renderer,/Class Teacher\x27s Signature/);
   assert.doesNotMatch(renderer,/Parent \/ Guardian/);
   assert.match(renderer,/if\(principalName\|\|safeUrl\(signatureUrl\)\)/);
+  assert.match(renderer, /technicalCollege \? "Technical College class" : "Class"/);
+  assert.match(renderer, /\[\["Department",departmentLabel\]\]/);
+  assert.match(renderer, /official-report\.technical-college \.report-results/);
   const phases=await readFile(new URL("../server/phase5-routes.js",import.meta.url),"utf8");
   assert.equal((phases.match(/principalSignatureUrl: settings\.schoolProfile\?\.principalSignatureUrl/g)||[]).length,2,"student portal and Admin result cards both include the saved signature");
+  assert.match(phases, /technicalCollegeResultColumns/);
+  assert.match(phases, /classTermStudent\?\.results \|\| \[\]/);
 });

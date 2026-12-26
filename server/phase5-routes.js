@@ -5,6 +5,10 @@ import { filterNotOfferedTc1FirstTermRequirements, getNotOfferedTc1SubjectIds } 
 import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
+const technicalCollegeResultColumns = () => [
+  ["subject", "Subject"], ["ca1Score", "CA1 / 10"], ["ca2Score", "CA2 / 10"], ["ca3Score", "CA3 / 10"], ["ca4Score", "CA4 / 10"],
+  ["caScore", "CA total / 40"], ["examScore", "Exam / 60"], ["totalScore", "Total / 100"], ["grade", "Grade"]
+].map(([id, label], order) => ({ id, label, visible: true, order: order + 1 }));
 const fail = (res, message, status = 400) => res.status(status).json({ error: message });
 const clean = value => typeof value === "string" ? value.trim() : "";
 const plain = value => value == null ? null : JSON.parse(JSON.stringify(value));
@@ -147,7 +151,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     const sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
     if (!sessionId || !TERMS.has(term)) return fail(res, "Choose a session and term.");
     try {
-      const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true } } } });
+      const student = await prisma.student.findUnique({ where: { userId: req.user.sub }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true, departmentAssignments: { where: { term }, include: { department: true } } } } } });
       if (!student) return fail(res, "Student profile not found.", 404);
       const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, include: { session: true } });
       if (!period) return fail(res, "No result period exists for this session and term.", 404);
@@ -171,10 +175,15 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
       const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
+      const technicalCollege = isTechnicalClass(enrollment.class.name);
+      const classTermStudent = classTerm?.students.find(row => row.id === student.id);
+      const department = enrollment.departmentAssignments?.[0]?.department || (classTermStudent?.department ? { name: classTermStudent.department } : null);
       const resultBySubject = new Map(results.map(row => [row.subjectId, row]));
       const exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
-      const mappedResults = offeredRequirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
-      const classSummary = classTerm?.students.find(row => row.id === student.id)?.summary;
+      const mappedResults = technicalCollege
+        ? classTermStudent?.results || []
+        : offeredRequirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
+      const classSummary = classTermStudent?.summary;
       const policies = config.resultPolicies || {}, eligibleScores = [], reviewCases = [];
       for (const row of mappedResults) {
         if (row.notTaught) continue;
@@ -186,13 +195,14 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
           if (["REVIEW_REQUIRED","RETAKE_REQUIRED"].includes(disposition)) reviewCases.push(row.subject);
         }
       }
-      for (const exemption of exemptions) {
+      if (!technicalCollege) for (const exemption of exemptions) {
         if (policies.exempt === "COUNT_AS_ZERO") eligibleScores.push(0);
         if (["REVIEW_REQUIRED","RETAKE_REQUIRED"].includes(policies.exempt)) reviewCases.push(exemption.requirement.subjectId);
       }
-      const studentName = [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" ");
       const average = eligibleScores.length ? eligibleScores.reduce((sum, score) => sum + score, 0) / eligibleScores.length : null;
-      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTC", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", principalName: settings.schoolProfile?.principalName || "", principalSignatureUrl: settings.schoolProfile?.principalSignatureUrl || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, assessmentDomains: config.assessmentDomains || [], resultPolicies: policies, summary: { average, reviewCases, overallPosition: classSummary?.overallPosition ?? null, positionNumber: classSummary?.positionNumber ?? null, classSize: classSummary?.classSize ?? null }, affectiveAssessments: [], psychomotorAssessments: [], attendance: null, comments: {}, results: mappedResults });
+      const reportTemplate = config.reportSheet || defaultReportSheet();
+      const cardTemplate = technicalCollege ? { ...reportTemplate, columns: technicalCollegeResultColumns() } : reportTemplate;
+      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTC", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", principalName: settings.schoolProfile?.principalName || "", principalSignatureUrl: settings.schoolProfile?.principalSignatureUrl || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, department, session: period.session, term, heading: reportTemplate.heading, template: cardTemplate, assessment: config.assessment || defaultSchoolSettings().assessment, assessmentDomains: config.assessmentDomains || [], resultPolicies: policies, summary: { average: technicalCollege ? classSummary?.average ?? null : average, reviewCases, overallPosition: classSummary?.overallPosition ?? null, positionNumber: classSummary?.positionNumber ?? null, classSize: classSummary?.classSize ?? null }, affectiveAssessments: [], psychomotorAssessments: [], attendance: null, comments: {}, results: mappedResults });
     } catch { return fail(res, "Unable to load official result card.", 500); }
   });
 
@@ -208,7 +218,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     const studentCode = clean(req.query.studentId), sessionId = clean(req.query.sessionId), term = clean(req.query.term).toUpperCase();
     if (!studentCode || !sessionId || !TERMS.has(term)) return fail(res, "Student ID, session and term are required.");
     try {
-      const student = await prisma.student.findFirst({ where: { studentId: studentCode }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true } } } });
+      const student = await prisma.student.findFirst({ where: { studentId: studentCode }, select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true, dateOfBirth: true, gender: true, enrollments: { where: { sessionId }, include: { class: true, departmentAssignments: { where: { term }, include: { department: true } } } } } });
       if (!student) return fail(res, "Student profile not found.", 404);
       const period = await prisma.resultPeriod.findUnique({ where: { sessionId_term: { sessionId, term } }, include: { session: true } });
       if (!period) return fail(res, "No result period exists for this session and term.", 404);
@@ -231,10 +241,17 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
       const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
-      const classSummary = classTerm?.students.find(row => row.id === student.id)?.summary;
+      const technicalCollege = isTechnicalClass(enrollment.class.name);
+      const classTermStudent = classTerm?.students.find(row => row.id === student.id);
+      const classSummary = classTermStudent?.summary;
+      const department = enrollment.departmentAssignments?.[0]?.department || (classTermStudent?.department ? { name: classTermStudent.department } : null);
       const resultBySubject = new Map(results.map(row => [row.subjectId, row])), exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
-      const mappedResults = offeredRequirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
-      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTCM", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", principalName: settings.schoolProfile?.principalName || "", principalSignatureUrl: settings.schoolProfile?.principalSignatureUrl || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, session: period.session, term, heading: (config.reportSheet || defaultReportSheet()).heading, template: config.reportSheet || defaultReportSheet(), assessment: config.assessment || defaultSchoolSettings().assessment, assessmentDomains: config.assessmentDomains || [], summary: { average: classSummary?.average ?? null, overallPosition: classSummary?.overallPosition ?? null, positionNumber: classSummary?.positionNumber ?? null, classSize: classSummary?.classSize ?? null }, results: mappedResults });
+      const mappedResults = technicalCollege
+        ? classTermStudent?.results || []
+        : offeredRequirements.map(({ subject }) => { const row = resultBySubject.get(subject.id), exemption = exemptBySubject.get(subject.id); return row ? ({ subject: subject.name, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore, grade: row.grade, position: row.position, attendance: row.attendance }) : ({ subject: subject.name, ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null, totalScore: null, grade: exemption ? "Not taught" : null, position: null, attendance: null, notTaught: Boolean(exemption) }); });
+      const reportTemplate = config.reportSheet || defaultReportSheet();
+      const cardTemplate = technicalCollege ? { ...reportTemplate, columns: technicalCollegeResultColumns() } : reportTemplate;
+      return res.json({ school: { name: settings.schoolProfile?.name || "St. Joseph's Science and Technical College", abbreviation: settings.schoolProfile?.abbreviation || "SJSTCM", logoUrl: settings.schoolProfile?.logoUrl || "/assets/images/logo.png", motto: settings.schoolProfile?.motto || "", address: cardAddress, phone: settings.schoolProfile?.phone || "", email: settings.schoolProfile?.email || "", principalName: settings.schoolProfile?.principalName || "", principalSignatureUrl: settings.schoolProfile?.principalSignatureUrl || "", receiptFooter: settings.receiptFooter || "" }, student: { studentId: student.studentId, firstName: student.firstName, middleName: student.middleName, lastName: student.lastName, photoUrl: student.photoUrl, dateOfBirth: student.dateOfBirth, gender: student.gender }, class: enrollment.class, department, session: period.session, term, heading: reportTemplate.heading, template: cardTemplate, assessment: config.assessment || defaultSchoolSettings().assessment, assessmentDomains: config.assessmentDomains || [], summary: { average: classSummary?.average ?? null, overallPosition: classSummary?.overallPosition ?? null, positionNumber: classSummary?.positionNumber ?? null, classSize: classSummary?.classSize ?? null }, results: mappedResults });
     } catch { return fail(res, "Unable to load official result card.", 500); }
   });
 
