@@ -62,6 +62,23 @@ test("principal settings validate signature assets and upload/removal persist wi
   assert.equal(state.audits.length,2);
 });
 
+test("principal signature upload reports rejected multipart files with explicit 4xx status and body",async()=>{
+  const originalSingle=uploadTools.imageUpload.single;
+  const signatureRequest=()=>{const form=new FormData();form.append("image",new Blob(["oversized"],{type:"image/png"}),"signature.png");form.append("reason","Replace signature image");return fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"ADMIN","x-permission":"SYSTEM_MANAGE"},body:form});};
+  try {
+    uploadTools.imageUpload.single=()=> (_req,_res,done)=>done(Object.assign(new Error("File too large"),{code:"LIMIT_FILE_SIZE"}));
+    const oversized=await signatureRequest();
+    assert.equal(oversized.status,413);
+    assert.match((await oversized.json()).error,/4 MB upload limit/);
+    assert.equal(state.revision,1,"a rejected upload never writes settings");
+    uploadTools.imageUpload.single=()=> (_req,_res,done)=>done(Object.assign(new Error("Only JPG, PNG and WebP images are allowed."),{code:"LIMIT_UNEXPECTED_FILE"}));
+    const invalid=await signatureRequest();
+    assert.equal(invalid.status,400);
+    assert.match((await invalid.json()).error,/Upload one JPG, PNG or WebP image/);
+    assert.equal(state.revision,1);
+  } finally { uploadTools.imageUpload.single=originalSingle; }
+});
+
 test("report-sheet templates validate supported fields, layouts and order",async()=>{
   const template=defaultReportSheet();
   assert.equal(await validateSettingsSection(prisma,"reportSheet",template),null);

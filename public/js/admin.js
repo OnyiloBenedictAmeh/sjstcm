@@ -5927,7 +5927,7 @@ function renderTeacherRoster(data) {
   resultState.roster = data;
   const host = $("#teacher-roster"); if (!host) return;
   const locked = Boolean(data.submission) && !["DRAFT", "RETURNED"].includes(data.submission.status);
-  host.innerHTML = `<div class="section-intro"><div><h3>${escapeHTML(data.assignment.class.name)} · ${escapeHTML(data.assignment.subject.name)}</h3><p>${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))} · <span class="result-status ${resultStatusClass(data.submission?.status)}">${escapeHTML(resultStatus(data.submission?.status))}</span></p></div><span>${data.roster.length} students</span></div><div class="table-wrap"><table class="data-table result-entry-table"><thead><tr><th>Student</th><th>Attendance</th><th>CA1 / ${data.assessmentPolicy.caMaxima[0]}</th><th>CA2 / ${data.assessmentPolicy.caMaxima[1]}</th><th>CA3 / ${data.assessmentPolicy.caMaxima[2]}</th><th>CA4 / ${data.assessmentPolicy.caMaxima[3]}</th><th>CA subtotal / ${data.assessmentPolicy.caMaxima.reduce((a,b)=>a+b,0)}</th><th>Examination / ${data.assessmentPolicy.examinationMaximum}</th><th>Total / ${data.assessmentPolicy.totalMaximum}</th></tr></thead><tbody>${data.roster.map(row => { const result = row.result || {}, absent = result.attendance === "ABSENT", disabled = locked || absent; const input = (index, key) => `<input data-result-ca-component="${index}" type="number" min="0" max="${data.assessmentPolicy.caMaxima[index-1]}" step="1" inputmode="numeric" aria-label="CA${index} score out of ${data.assessmentPolicy.caMaxima[index-1]} for ${escapeHTML(studentFullName(row))}" value="${result[key] ?? ""}" ${disabled ? "disabled" : ""}>`; return `<tr data-enrollment="${escapeHTML(row.enrollmentId)}" ${result.caScore != null && ![result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].some(value => value != null) ? `data-result-legacy-ca="${escapeHTML(result.caScore)}"` : ""}><td><strong>${escapeHTML(studentFullName(row))}</strong><small>${escapeHTML(row.studentId || "")}</small></td><td><select data-result-attendance aria-label="Attendance for ${escapeHTML(studentFullName(row))}" ${locked ? "disabled" : ""}><option value="PRESENT" ${!absent ? "selected" : ""}>Present</option><option value="ABSENT" ${absent ? "selected" : ""}>Absent</option></select></td><td>${input(1,"ca1Score")}</td><td>${input(2,"ca2Score")}</td><td>${input(3,"ca3Score")}</td><td>${input(4,"ca4Score")}</td><td data-result-ca-subtotal>${absent ? "Absent" : result.caScore == null ? "Not entered" : `${escapeHTML(result.caScore)}${trLegacy(result)}`}</td><td><input data-result-exam type="number" min="0" max="${data.assessmentPolicy.examinationMaximum}" step="1" inputmode="numeric" aria-label="Examination score out of ${data.assessmentPolicy.examinationMaximum} for ${escapeHTML(studentFullName(row))}" value="${result.examScore ?? ""}" ${disabled ? "disabled" : ""}></td><td data-result-total>${absent ? "Absent" : result.totalScore == null ? "Not entered" : escapeHTML(result.totalScore)}</td></tr>`; }).join("")}</tbody></table></div><p class="muted">Enter four CA scores and an examination score. CA subtotals and totals update as you type; the server validates and recalculates them when saved.</p><div class="form-actions"><button class="button secondary" type="button" data-save-result-draft ${locked ? "disabled" : ""}>Save draft</button><button class="button" type="button" data-submit-results ${locked ? "disabled" : ""}>Submit for review</button></div>`;
+  host.innerHTML = `<div class="section-intro"><div><h3>${escapeHTML(data.assignment.class.name)} · ${escapeHTML(data.assignment.subject.name)}</h3><p>${escapeHTML(data.period.session?.name)} · ${escapeHTML(resultTermName(data.period.term))} · <span class="result-status ${resultStatusClass(data.submission?.status)}">${escapeHTML(resultStatus(data.submission?.status))}</span></p></div><span>${data.roster.length} students</span></div><div class="table-wrap"><table class="data-table result-entry-table"><thead><tr><th>Student</th><th>Attendance</th><th>CA1 / ${data.assessmentPolicy.caMaxima[0]}</th><th>CA2 / ${data.assessmentPolicy.caMaxima[1]}</th><th>CA3 / ${data.assessmentPolicy.caMaxima[2]}</th><th>CA4 / ${data.assessmentPolicy.caMaxima[3]}</th><th>CA subtotal / ${data.assessmentPolicy.caMaxima.reduce((a,b)=>a+b,0)}</th><th>Examination / ${data.assessmentPolicy.examinationMaximum}</th><th>Total / ${data.assessmentPolicy.totalMaximum}</th></tr></thead><tbody>${data.roster.map(row => { const result = row.result || {}, absent = result.attendance === "ABSENT", disabled = locked || absent; const input = (index, key) => `<input data-result-ca-component="${index}" class="${result[key] == null ? "score-input-missing" : ""}" title="${result[key] == null ? "Missing score" : "Recorded score"}" type="number" min="0" max="${data.assessmentPolicy.caMaxima[index-1]}" step="1" inputmode="numeric" aria-label="CA${index} score out of ${data.assessmentPolicy.caMaxima[index-1]} for ${escapeHTML(studentFullName(row))}" value="${result[key] ?? ""}" ${disabled ? "disabled" : ""}>`; return `<tr data-enrollment="${escapeHTML(row.enrollmentId)}" ${result.caScore != null && ![result.ca1Score, result.ca2Score, result.ca3Score, result.ca4Score].some(value => value != null) ? `data-result-legacy-ca="${escapeHTML(result.caScore)}"` : ""}><td><strong>${escapeHTML(studentFullName(row))}</strong><small>${escapeHTML(row.studentId || "")}</small></td><td><select data-result-attendance aria-label="Attendance for ${escapeHTML(studentFullName(row))}" ${locked ? "disabled" : ""}><option value="PRESENT" ${!absent ? "selected" : ""}>Present</option><option value="ABSENT" ${absent ? "selected" : ""}>Absent</option></select></td><td>${input(1,"ca1Score")}</td><td>${input(2,"ca2Score")}</td><td>${input(3,"ca3Score")}</td><td>${input(4,"ca4Score")}</td><td data-result-ca-subtotal>${absent ? "Absent" : result.caScore == null ? "Not entered" : `${escapeHTML(result.caScore)}${trLegacy(result)}`}</td><td><input data-result-exam class="${result.examScore == null ? "score-input-missing" : ""}" title="${result.examScore == null ? "Missing score" : "Recorded score"}" type="number" min="0" max="${data.assessmentPolicy.examinationMaximum}" step="1" inputmode="numeric" aria-label="Examination score out of ${data.assessmentPolicy.examinationMaximum} for ${escapeHTML(studentFullName(row))}" value="${result.examScore ?? ""}" ${disabled ? "disabled" : ""}></td><td data-result-total>${absent ? "Absent" : result.totalScore == null ? "Not entered" : escapeHTML(result.totalScore)}</td></tr>`; }).join("")}</tbody></table></div><p class="muted">Blank CA and examination cells are missing scores, not zero. CA subtotals and totals update as you type; the server validates and recalculates them when saved.</p><div class="form-actions"><button class="button secondary" type="button" data-save-result-draft ${locked ? "disabled" : ""}>Save draft</button><button class="button" type="button" data-submit-results ${locked ? "disabled" : ""}>Submit for review</button></div>`;
   setElementText("#teacher-result-status", locked ? `This submission is ${resultStatus(data.submission.status).toLowerCase()} and cannot be edited.` : data.submission ? "CA subtotals and totals update as you enter scores. The server validates and recalculates them when saved." : "New score sheet · CA subtotals and totals update as you enter scores. Save a draft or submit for review.");
 }
 
@@ -6433,29 +6433,73 @@ $("#results-nav-item")?.addEventListener("click", () => {
 $("#section-results")?.addEventListener("click", event => { if (event.target.closest('[data-result-tab="dashboard"]')) loadResultPeriods().catch(error => showToast(error.message, "error")); });
 
 let formMasterAssignments = [];
+let formMasterDepartments = [];
 let formMasterPreviewToken = "";
 
 function selectedFormMasterAssignment() {
   return formMasterAssignments.find(item => item.id === $("#form-master-assignment-select")?.value) || null;
 }
 
+function isFormMasterTechnicalClassName(name) { return /^TC\s*[123]$/i.test(name || ""); }
+function isFormMasterTechnicalClass() { return isFormMasterTechnicalClassName(selectedFormMasterAssignment()?.class?.name); }
+
+function updateFormMasterDepartmentFields() {
+  const technical = isFormMasterTechnicalClass();
+  for (const [hostSelector, termSelector, departmentSelector] of [
+    ["#form-master-individual-department-fields", "#form-master-individual-department-term", "#form-master-individual-department"],
+    ["#form-master-import-department-fields", "#form-master-import-department-term", "#form-master-import-department"]
+  ]) {
+    const host = $(hostSelector), term = $(termSelector), department = $(departmentSelector);
+    if (host) host.hidden = !technical;
+    if (term) { term.disabled = !technical; term.required = technical; }
+    if (department) department.disabled = !technical;
+  }
+  const updateDepartmentRequirement = (termSelector, departmentSelector) => {
+    const term = $(termSelector), department = $(departmentSelector);
+    if (department) department.required = technical && !(selectedFormMasterAssignment()?.class?.name?.replace(/\s+/g, "").toUpperCase() === "TC1" && term?.value === "FIRST");
+  };
+  updateDepartmentRequirement("#form-master-individual-department-term", "#form-master-individual-department");
+  updateDepartmentRequirement("#form-master-import-department-term", "#form-master-import-department");
+}
+
+function formMasterImportDepartmentContext() {
+  if (!isFormMasterTechnicalClass()) return { departmentTerm: "", departmentId: "" };
+  return { departmentTerm: $("#form-master-import-department-term")?.value || "", departmentId: $("#form-master-import-department")?.value || "" };
+}
+
 async function loadFormMasterRoster() {
   const assignment = selectedFormMasterAssignment();
   if (!assignment) { setElementText("#form-master-roster", "Choose an assigned class and session."); return; }
   const data = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/roster`);
-  setHTML("#form-master-roster", data.students.length ? `<div class="section-intro"><h3>${escapeHTML(data.class.name)} · ${escapeHTML(data.session.name)}</h3><span>${data.students.length} students</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Permanent ID</th><th>Student</th><th>Status</th></tr></thead><tbody>${data.students.map(student => `<tr><td>${escapeHTML(student.studentId)}</td><td>${escapeHTML(studentFullName(student))}</td><td>${escapeHTML(student.status)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No students are enrolled in this class and session yet.</p>');
+  const technical = isFormMasterTechnicalClassName(data.class.name);
+  setHTML("#form-master-roster", data.students.length ? `<div class="section-intro"><h3>${escapeHTML(data.class.name)} · ${escapeHTML(data.session.name)}</h3><span>${data.students.length} students</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Permanent ID</th><th>Student</th><th>Status</th>${technical ? "<th>Departments by term</th>" : ""}</tr></thead><tbody>${data.students.map(student => { const assignments = student.enrollment.departmentAssignments || []; const departments = assignments.map(item => `${resultTermName(item.term)}: ${item.department?.name || "Department Pending"}`).join(" · ") || "Department Pending"; const missingTerms = ["FIRST", "SECOND", "THIRD"].filter(term => !assignments.some(item => item.term === term)); const assignControl = technical && missingTerms.length ? `<form class="form-master-department-assign" data-enrollment-id="${escapeHTML(student.enrollment.id)}"><label><span>Assign department term</span><select name="term">${missingTerms.map(term => `<option value="${term}">${escapeHTML(resultTermName(term))}</option>`).join("")}</select></label><label><span>Department</span><select name="departmentId" required><option value="">Choose department</option>${formMasterDepartments.map(item => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.name)}</option>`).join("")}</select></label><button class="button secondary" type="submit">Assign</button></form>` : ""; return `<tr><td>${escapeHTML(student.studentId)}</td><td>${escapeHTML(studentFullName(student))}</td><td>${escapeHTML(student.status)}</td>${technical ? `<td>${escapeHTML(departments)}${assignControl}</td>` : ""}</tr>`; }).join("")}</tbody></table></div>` : '<p class="empty-state">No students are enrolled in this class and session yet.</p>');
 }
 
 async function initializeFormMasterUI() {
   if (currentUser?.role !== "STAFF" || !alumniCan("FORM_CLASS_MANAGE")) return;
   try {
     formMasterAssignments = await api("/api/form-master/assignments");
+    formMasterDepartments = await api("/api/form-master/departments");
+    for (const selector of ["#form-master-individual-department", "#form-master-import-department"]) setSelectOptions(selector, formMasterDepartments, item => item.name, "Choose department");
     setSelectOptions("#form-master-assignment-select", formMasterAssignments.map(item => ({ ...item, label: `${item.class.name} · ${item.session.name}` })), item => item.label, "Choose an assigned class");
+    updateFormMasterDepartmentFields();
     if (!formMasterAssignments.length) setMessage("#form-master-status", "No class roster has been assigned to your staff account. Contact an administrator.", "error");
     else await loadFormMasterRoster();
   } catch (error) { setMessage("#form-master-status", error.message, "error"); }
 
-  $("#form-master-assignment-select")?.addEventListener("change", () => loadFormMasterRoster().catch(error => setMessage("#form-master-status", error.message, "error")));
+  $("#form-master-assignment-select")?.addEventListener("change", () => { updateFormMasterDepartmentFields(); formMasterPreviewToken = ""; if ($("#form-master-commit-import")) $("#form-master-commit-import").disabled = true; loadFormMasterRoster().catch(error => setMessage("#form-master-status", error.message, "error")); });
+  for (const selector of ["#form-master-individual-department-term", "#form-master-import-department-term", "#form-master-import-department"]) $(selector)?.addEventListener("change", () => updateFormMasterDepartmentFields());
+  $("#form-master-roster")?.addEventListener("submit", async event => {
+    const form = event.target.closest(".form-master-department-assign"); if (!form) return;
+    event.preventDefault();
+    const assignment = selectedFormMasterAssignment();
+    if (!assignment) return setMessage("#form-master-status", "Choose an assigned class first.", "error");
+    try {
+      await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/roster/${encodeURIComponent(form.dataset.enrollmentId)}/department`, { method: "PATCH", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      setMessage("#form-master-status", "Department assigned to the selected enrollment and term.", "success");
+      await loadFormMasterRoster();
+    } catch (error) { setMessage("#form-master-status", error.message, "error"); }
+  });
   $("#form-master-roster-refresh")?.addEventListener("click", () => loadFormMasterRoster().catch(error => setMessage("#form-master-status", error.message, "error")));
   $("#form-master-individual-form")?.addEventListener("submit", async event => {
     event.preventDefault();
@@ -6486,8 +6530,9 @@ async function initializeFormMasterUI() {
     try {
       if (!assignment) throw new Error("Choose an assigned class first.");
       const upload = await readStudentUpload();
-      const preview = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/preview`, { method: "POST", body: JSON.stringify(upload.body) });
-      formMasterPreviewToken = upload.token;
+      const departmentContext = formMasterImportDepartmentContext();
+      const preview = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/preview`, { method: "POST", body: JSON.stringify({ ...upload.body, ...departmentContext }) });
+      formMasterPreviewToken = `${upload.token}|${departmentContext.departmentTerm}|${departmentContext.departmentId}`;
       const summary = preview.summary;
       setHTML("#form-master-import-preview", `<p role="status">Preview: ${summary.total} rows · ${summary.matched + summary.newStudents} ready to process · ${summary.warnings} duplicate warnings · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Existing ID</th><th>Preview status</th><th>Details</th></tr></thead><tbody>${preview.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.matchedStudent ? `${row.matchedStudent.name} (${row.matchedStudent.studentId}) · ${row.reason}` : row.reason)}</td></tr>`).join("")}</tbody></table></div>`);
       $("#form-master-commit-import").disabled = !preview.rows.some(row => row.status === "MATCHED" || row.status === "NEW_STUDENT");
@@ -6499,8 +6544,10 @@ async function initializeFormMasterUI() {
     try {
       if (!assignment) throw new Error("Choose an assigned class first.");
       const upload = await readStudentUpload();
-      if (!formMasterPreviewToken || upload.token !== formMasterPreviewToken) throw new Error("The CSV changed after preview. Preview the file again before importing.");
-      const result = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/import`, { method: "POST", body: JSON.stringify(upload.body) });
+      const departmentContext = formMasterImportDepartmentContext();
+      const contextToken = `${upload.token}|${departmentContext.departmentTerm}|${departmentContext.departmentId}`;
+      if (!formMasterPreviewToken || contextToken !== formMasterPreviewToken) throw new Error("The file or department selection changed after preview. Preview it again before importing.");
+      const result = await api(`/api/form-master/classes/${encodeURIComponent(assignment.classId)}/sessions/${encodeURIComponent(assignment.sessionId)}/import`, { method: "POST", body: JSON.stringify({ ...upload.body, ...departmentContext }) });
       const { summary } = result;
       setHTML("#form-master-import-preview", `<p>Import results: ${summary.enrolled} enrolled with existing or newly assigned IDs · ${summary.alreadyEnrolled} already enrolled · ${summary.rejected} rejected.</p><div class="table-wrap"><table class="data-table"><thead><tr><th>Row</th><th>Student</th><th>Permanent ID</th><th>Status</th><th>Details</th></tr></thead><tbody>${result.rows.map(row => `<tr><td>${row.row}</td><td>${escapeHTML([row.firstName,row.middleName,row.lastName].filter(Boolean).join(" "))}</td><td>${escapeHTML(row.studentId || row.matchedStudent?.studentId || "—")}</td><td>${escapeHTML(row.status.replaceAll("_", " "))}</td><td>${escapeHTML(row.reason || "")}</td></tr>`).join("")}</tbody></table></div>`);
       formMasterPreviewToken = ""; $("#form-master-commit-import").disabled = true;

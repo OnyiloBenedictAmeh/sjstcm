@@ -175,13 +175,13 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   checkProcessingTime(startedAt);
   if (workbook.worksheets.length !== MARKSHEET_LIMITS.worksheets || !["Instructions", "_Metadata"].every(name => workbook.getWorksheet(name))) throw new MarksheetValidationError("Workbook must contain exactly the Instructions, marks-entry and metadata worksheets.");
   const metadataSheet = workbook.getWorksheet("_Metadata");
-  if (sheet.rowCount > MARKSHEET_LIMITS.rows || sheet.columnCount > MARKSHEET_LIMITS.columns || metadataSheet.rowCount > 16 || metadataSheet.columnCount > 3) throw new MarksheetValidationError("The workbook has too many rows or columns.");
   const meta = new Map(metadataSheet.getSheetValues().filter(Boolean).map(row => [row[1], row[2]]));
   if (meta.get("version") !== MARKSHEET_VERSION) throw new MarksheetValidationError("Workbook version is invalid.");
   const classId = meta.get("classId"), sessionId = meta.get("sessionId"), term = meta.get("term"), periodId = meta.get("periodId");
   const subjectId = idValue(meta.get("subjectId")), subjectSpecific = Boolean(subjectId), sheetName = String(meta.get("worksheetName") || "Marks Entry");
   const sheet = workbook.getWorksheet(sheetName);
   if (!sheet || (!subjectSpecific && sheetName !== "Marks Entry")) throw new MarksheetValidationError("Marks-entry worksheet name does not match its metadata.");
+  if (sheet.rowCount > MARKSHEET_LIMITS.rows || sheet.columnCount > MARKSHEET_LIMITS.columns || metadataSheet.rowCount > 16 || metadataSheet.columnCount > 3) throw new MarksheetValidationError("The workbook has too many rows or columns.");
   if (![classId, sessionId, periodId].every(idValue) || !TERMS.has(term)) throw new MarksheetValidationError("Workbook class, session, term or period metadata is invalid.");
   const roster = await marksheetRoster(prisma, { classId, sessionId, term });
   if (!roster || roster.period.id !== periodId) throw Object.assign(new MarksheetValidationError("Workbook does not match the current class, session and term."), { status: 409 });
@@ -199,9 +199,11 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   try { columns = JSON.parse(meta.get("columns") || "null"); } catch { throw new MarksheetValidationError("Workbook subject metadata is invalid."); }
   if (subjectSpecific && !roster.subjects.some(subject => subject.id === subjectId && allowedSubjectIds.has(subject.id))) throw Object.assign(new MarksheetValidationError("Selected subject is not registered for this class, term, or authorised user."), { status: 403 });
   const expectedSubjects = roster.subjects.filter(subject => allowedSubjectIds.has(subject.id) && (!subjectSpecific || subject.id === subjectId));
-  if (!Array.isArray(columns) || columns.length < 1 || columns.length > MARKSHEET_LIMITS.subjects || columns.length !== expectedSubjects.length || columns.some((col, index) => col.subjectId !== expectedSubjects[index].id || col.firstCol !== 4 + index * 7 || marksheetValue(sheet.getRow(3).getCell(col.firstCol)) !== `${expectedSubjects[index].name} \u00b7 ${expectedSubjects[index].code || expectedSubjects[index].id}`)) throw Object.assign(new MarksheetValidationError("Workbook includes altered, unregistered or unauthorised subject identifiers."), { status: 403 });
-  const expectedHeader = ["Student ID", "Official Student Name", "Department"];
+  const firstScoreColumn = subjectSpecific ? 5 : 4;
+  if (!Array.isArray(columns) || columns.length < 1 || columns.length > MARKSHEET_LIMITS.subjects || columns.length !== expectedSubjects.length || columns.some((col, index) => col.subjectId !== expectedSubjects[index].id || col.firstCol !== firstScoreColumn + index * 7 || marksheetValue(sheet.getRow(3).getCell(col.firstCol)) !== `${expectedSubjects[index].name} \u00b7 ${expectedSubjects[index].code || expectedSubjects[index].id}`)) throw Object.assign(new MarksheetValidationError("Workbook includes altered, unregistered or unauthorised subject identifiers."), { status: 403 });
+  const expectedHeader = subjectSpecific ? ["Serial No.", "Student ID", "Official Student Name", "Department"] : ["Student ID", "Official Student Name", "Department"];
   if (expectedHeader.some((value, index) => marksheetValue(sheet.getRow(2).getCell(index + 1)) !== value)) throw new MarksheetValidationError("Student identity columns were changed.");
+  const idColumn = subjectSpecific ? 2 : 1, nameColumn = subjectSpecific ? 3 : 2;
   const eligibleEnrollments = subjectSpecific ? roster.enrollments.filter(enrollment => roster.persistedRegistrationKey.has(`${enrollment.id}:${subjectId}`)) : roster.enrollments;
   const enrollmentByStudentId = new Map(eligibleEnrollments.map(row => [row.student.studentId, row]));
   const existingResults = subjectSpecific ? await prisma.studentSubjectResult.findMany({ where: { resultPeriodId: periodId, classId, subjectId } }) : [];
@@ -209,8 +211,8 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   const seen = new Set(), accepted = [], rejected = [], warnings = [];
   for (let rowNo = 5; rowNo <= sheet.rowCount; rowNo++) {
     if (rowNo % 100 === 0) checkProcessingTime(startedAt);
-    const row = sheet.getRow(rowNo), id = String(marksheetValue(row.getCell(1))).trim();
-    if (!id && !String(marksheetValue(row.getCell(2))).trim()) continue;
+    const row = sheet.getRow(rowNo), id = String(marksheetValue(row.getCell(idColumn))).trim();
+    if (!id && !String(marksheetValue(row.getCell(nameColumn))).trim()) continue;
     const reasons = [];
     if (!id) reasons.push("Missing permanent Student ID.");
     if (seen.has(id)) reasons.push("Duplicate Student ID.");
@@ -218,7 +220,7 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
     const enrollment = enrollmentByStudentId.get(id);
     if (!enrollment) reasons.push("Student ID is unknown or not enrolled in this class and session.");
     const officialName = enrollment ? [enrollment.student.firstName, enrollment.student.middleName, enrollment.student.lastName].filter(Boolean).join(" ") : "";
-    const uploadedName = String(marksheetValue(row.getCell(2))).trim();
+    const uploadedName = String(marksheetValue(row.getCell(nameColumn))).trim();
     if (!subjectSpecific && enrollment && uploadedName !== officialName) reasons.push("Student name does not match the official record.");
     const scores = [], scoreUpdates = [];
     for (const { subjectId, firstCol } of columns) {
@@ -260,7 +262,9 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   for (const id of enrollmentByStudentId.keys()) if (!seen.has(id)) rejected.push({ row: null, studentId: id, reasons: ["Student is missing from the workbook."] });
   checkProcessingTime(startedAt);
   const subjectName = subjectSpecific ? roster.subjects.find(subject => subject.id === subjectId)?.name || null : null;
-  return { hash, classId, sessionId, term, periodId, subjectId, subjectSpecific, subjectName, roster, accepted, rejected, warnings, allowedSubjectIds: [...allowedSubjectIds] };
+  const resultState = existingResults.map(row => ({ enrollmentId: row.enrollmentId, submissionId: row.submissionId, attendance: row.attendance, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore })).sort((a, b) => String(a.enrollmentId).localeCompare(String(b.enrollmentId)));
+  const stateHash = createHash("sha256").update(JSON.stringify(resultState)).digest("hex");
+  return { hash, stateHash, classId, sessionId, term, periodId, subjectId, subjectSpecific, subjectName, roster, accepted, rejected, warnings, allowedSubjectIds: [...allowedSubjectIds] };
 }
 
 function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
@@ -304,13 +308,15 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
       instructions.getColumn(1).alignment = { wrapText: true, vertical: "top" };
       instructions.getRow(1).font = { bold: true, size: 16, color: { argb: "FFFFFFFF" } };
       instructions.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17365D" } };
-      const sheet = workbook.addWorksheet(worksheetName, { views: [{ state: "frozen", ySplit: 4, xSplit: 3 }] });
+      const identityOffset = selectedSubject ? 1 : 0;
+      const firstScoreColumn = 4 + identityOffset;
+      const sheet = workbook.addWorksheet(worksheetName, { views: [{ state: "frozen", ySplit: 4, xSplit: 3 + identityOffset }] });
       sheet.addRow(["Class", roster.classRow.name, "Session", roster.session.name, "Term", term]);
-      sheet.addRow(["Student ID", "Official Student Name", "Department"]);
+      sheet.addRow(selectedSubject ? ["Serial No.", "Student ID", "Official Student Name", "Department"] : ["Student ID", "Official Student Name", "Department"]);
       const groupRow = sheet.getRow(3), labelRow = sheet.getRow(4);
-      groupRow.getCell(1).value = "Identity"; groupRow.getCell(2).value = "Identity"; groupRow.getCell(3).value = "Class placement";
+      for (let identityColumn = 1; identityColumn <= 3 + identityOffset; identityColumn++) groupRow.getCell(identityColumn).value = identityColumn === 4 ? "Class placement" : "Identity";
       const columns = [];
-      let col = 4;
+      let col = firstScoreColumn;
       for (const subject of exportSubjects) {
         const firstCol = col;
         groupRow.getCell(col).value = `${subject.name} \u00b7 ${subject.code || subject.id}`;
@@ -324,14 +330,16 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
       sheet.getRow(3).font = { bold: true, color: { argb: "FFFFFFFF" } };
       sheet.getRow(4).font = { bold: true, color: { argb: "FFFFFFFF" } };
       for (const row of [sheet.getRow(3), sheet.getRow(4)]) row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17365D" } };
-      sheet.getColumn(1).width = 20; sheet.getColumn(2).width = 32; sheet.getColumn(3).width = 22;
+      if (selectedSubject) sheet.getColumn(1).width = 12;
+      sheet.getColumn(1 + identityOffset).width = 20; sheet.getColumn(2 + identityOffset).width = 32; sheet.getColumn(3 + identityOffset).width = 22;
       for (const { subjectId, firstCol } of columns) {
         for (let offset = 0; offset < 7; offset++) sheet.getColumn(firstCol + offset).width = 13;
       }
       for (const enrollment of exportEnrollments) {
         const rowNo = sheet.lastRow.number + 1;
         const student = enrollment.student;
-        const values = [student.studentId, [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), roster.registrations.find(reg => reg.enrollmentId === enrollment.id)?.departmentId ? roster.departmentById.get(roster.registrations.find(reg => reg.enrollmentId === enrollment.id).departmentId) || "" : ""];
+        const identity = [student.studentId, [student.firstName, student.middleName, student.lastName].filter(Boolean).join(" "), roster.registrations.find(reg => reg.enrollmentId === enrollment.id)?.departmentId ? roster.departmentById.get(roster.registrations.find(reg => reg.enrollmentId === enrollment.id).departmentId) || "" : ""];
+        const values = selectedSubject ? [rowNo - 4, ...identity] : identity;
         sheet.addRow(values);
         for (const { subjectId, firstCol } of columns) {
           const registered = roster.registrationKey.has(`${enrollment.id}:${subjectId}`);
@@ -342,12 +350,12 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
               [existingResult.ca1Score, existingResult.ca2Score, existingResult.ca3Score, existingResult.ca4Score].forEach((value, index) => { sheet.getRow(rowNo).getCell(firstCol + index).value = value; });
               sheet.getRow(rowNo).getCell(firstCol + 5).value = existingResult.examScore;
             }
+            for (const offset of [0, 1, 2, 3, 5]) if (sheet.getRow(rowNo).getCell(firstCol + offset).value == null) sheet.getRow(rowNo).getCell(firstCol + offset).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF3C4" } };
             sheet.getRow(rowNo).getCell(firstCol + 4).value = { formula: `SUM(${sheet.getRow(rowNo).getCell(firstCol).address}:${sheet.getRow(rowNo).getCell(firstCol + 3).address})` };
             sheet.getRow(rowNo).getCell(firstCol + 6).value = { formula: `SUM(${sheet.getRow(rowNo).getCell(firstCol + 4).address}:${sheet.getRow(rowNo).getCell(firstCol + 5).address})` };
           }
         }
-        sheet.getRow(rowNo).getCell(1).protection = { locked: true };
-        sheet.getRow(rowNo).getCell(2).protection = { locked: true };
+        for (let identityColumn = 1; identityColumn <= 2 + identityOffset; identityColumn++) sheet.getRow(rowNo).getCell(identityColumn).protection = { locked: true };
       }
       for (let rowNo = 5; rowNo <= sheet.rowCount; rowNo++) for (const { subjectId, firstCol } of columns) if (roster.registrationKey.has(`${exportEnrollments[rowNo - 5]?.id}:${subjectId}`)) {
         for (let offset = 0; offset < 4; offset++) sheet.getRow(rowNo).getCell(firstCol + offset).protection = { locked: false };
@@ -411,7 +419,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
     if (!validUploadedFile(req)) return bad(res, "Upload a valid .xlsx workbook no larger than 10 MB.");
     try {
       const parsed = await parseMarksheet(prisma, req, req.file.buffer);
-      const previewToken = issueMarksheetToken({ actorId: req.user.sub, hash: parsed.hash, classId: parsed.classId, sessionId: parsed.sessionId, term: parsed.term, periodId: parsed.periodId });
+      const previewToken = issueMarksheetToken({ actorId: req.user.sub, hash: parsed.hash, stateHash: parsed.stateHash, classId: parsed.classId, sessionId: parsed.sessionId, term: parsed.term, periodId: parsed.periodId });
       return res.json(previewResponse(parsed, previewToken));
     } catch (error) { return validationFailure(res, error, "MARKSHEET PREVIEW ERROR"); }
   });
@@ -427,6 +435,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
       const preview = await parseMarksheet(prisma, req, req.file.buffer);
       const claims = req.marksheetClaims;
       if (claims.hash !== preview.hash || claims.classId !== preview.classId || claims.sessionId !== preview.sessionId || claims.term !== preview.term || claims.periodId !== preview.periodId) return bad(res, "Workbook changed after preview. Upload it again to review a fresh preview.", 409);
+      if (preview.subjectSpecific && claims.stateHash !== preview.stateHash) return bad(res, "Existing scores changed after preview. Upload the workbook again to review current scores.", 409);
       if (preview.rejected.length) return res.status(409).json({ error: "Workbook records changed after preview. Review the updated validation and upload a corrected workbook.", rejected: preview.rejected, warnings: preview.warnings });
       const resultPeriod = await prisma.resultPeriod.findUnique({ where: { id: preview.periodId } });
       if (!resultPeriod || resultPeriod.sessionId !== preview.sessionId || resultPeriod.term !== preview.term) return bad(res, "Result period changed after preview. Upload again.", 409);
@@ -437,8 +446,8 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
         const registrations = await tx.studentSubjectRegistration.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, term: preview.term, status: "REGISTERED" } });
         const registrationKeys = new Set(registrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
         const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true, student: { select: { status: true } } } });
-        if (enrollments.length !== preview.accepted.length || enrollments.some(row => row.student?.status === "INACTIVE") || preview.accepted.some(row => row.scores.some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
-        const subjectIds = [...new Set(preview.accepted.flatMap(row => preview.subjectSpecific ? row.scoreUpdates.map(score => score.subjectId) : row.scores.map(score => score.subjectId)))];
+        if (enrollments.length !== preview.accepted.length || enrollments.some(row => row.student?.status === "INACTIVE") || preview.accepted.some(row => (preview.subjectSpecific ? row.scoreUpdates : row.scores).some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
+        const subjectIds = [...new Set(preview.accepted.flatMap(row => preview.subjectSpecific ? row.scoreUpdates.filter(score => Object.keys(score.updates).length).map(score => score.subjectId) : row.scores.map(score => score.subjectId)))];
         const assignments = await tx.teachingAssignment.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, subjectId: { in: subjectIds }, isPrimary: true } });
         if (subjectIds.some(subjectId => !assignments.some(row => row.subjectId === subjectId)) || (req.user.role !== "ADMIN" && subjectIds.some(subjectId => !preview.allowedSubjectIds.includes(subjectId)))) return { forbidden: true };
         if (req.user.role !== "ADMIN") {
@@ -468,15 +477,17 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
             const existing = await tx.studentSubjectResult.findUnique({ where: { resultPeriodId_studentId_subjectId: { resultPeriodId: preview.periodId, studentId: enrollment.studentId, subjectId: score.subjectId } } });
             if (existing?.attendance === "ABSENT") return { conflict: true };
             if (existing && existing.submissionId !== submissionBySubject.get(score.subjectId)?.id) return { conflict: true };
+            const effectiveUpdates = Object.fromEntries(Object.entries(updates).filter(([key, value]) => !existing || existing[key] !== value));
+            if (!Object.keys(effectiveUpdates).length && existing) { unchangedRows++; continue; }
             const base = existing || { ca1Score: null, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null };
-            const componentScores = Object.fromEntries(["ca1Score", "ca2Score", "ca3Score", "ca4Score"].map(key => [key, Object.hasOwn(updates, key) ? updates[key] : base[key]]));
+            const componentScores = Object.fromEntries(["ca1Score", "ca2Score", "ca3Score", "ca4Score"].map(key => [key, Object.hasOwn(effectiveUpdates, key) ? effectiveUpdates[key] : base[key]]));
             const allCA = Object.values(componentScores).every(value => value != null);
             const caScore = allCA ? Object.values(componentScores).reduce((sum, value) => sum + value, 0) : base.caScore;
-            const examScore = Object.hasOwn(updates, "examScore") ? updates.examScore : base.examScore;
+            const examScore = Object.hasOwn(effectiveUpdates, "examScore") ? effectiveUpdates.examScore : base.examScore;
             const totalScore = caScore != null && examScore != null ? caScore + examScore : null;
             const data = { resultPeriodId: preview.periodId, studentId: enrollment.studentId, enrollmentId: enrollment.id, classId: preview.classId, sessionId: preview.sessionId, subjectId: score.subjectId, submissionId: submissionBySubject.get(score.subjectId).id, attendance: existing?.attendance || "PRESENT", ...componentScores, caScore, examScore, totalScore, grade: gradeFor(totalScore, assessmentPolicy.gradeBoundaries) };
             await tx.studentSubjectResult.upsert({ where: { resultPeriodId_studentId_subjectId: { resultPeriodId: preview.periodId, studentId: enrollment.studentId, subjectId: score.subjectId } }, create: data, update: data });
-            importedScores += Object.keys(updates).length;
+            importedScores += Object.keys(effectiveUpdates).length;
             updatedRows++;
           }
         } else {
@@ -487,7 +498,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
           }
           updatedRows = preview.accepted.length;
         }
-        await tx.marksheetImport.create({ data: { fileHash: preview.hash, actorUserId: req.user.sub, classId: preview.classId, sessionId: preview.sessionId, resultPeriodId: preview.periodId, subjectIds, affectedCount: preview.accepted.reduce((count, row) => count + row.scores.length, 0) } });
+        await tx.marksheetImport.create({ data: { fileHash: preview.hash, actorUserId: req.user.sub, classId: preview.classId, sessionId: preview.sessionId, resultPeriodId: preview.periodId, subjectIds, affectedCount: importedScores } });
         return { imported: importedScores, updatedRows, unchangedRows, subjects: subjectIds };
       });
       if (outcome.duplicate) return bad(res, "This workbook has already been imported.", 409);
@@ -862,15 +873,19 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (!period || period.sessionId !== assignment.sessionId) return bad(res, "Result period not found for this assignment.", 404);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
       if (publication) return bad(res, "This class term has already been published.", 409);
+      if (await prisma.resultSubjectExemption.findFirst({ where: { resultPeriodId: period.id, requirement: { classId: assignment.classId, subjectId: assignment.subjectId } } })) return bad(res, "This subject is marked Not Taught for the selected class and term.", 409);
       const [submission, enrollments] = await Promise.all([
         prisma.resultSubmission.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId, subjectId: assignment.subjectId } }),
         prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] })
       ]);
+      const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: assignment.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, select: { subjectId: true } });
+      const notOffered = await getNotOfferedTc1SubjectIds(prisma, { classId: assignment.classId, className: assignment.class?.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
+      if (notOffered.has(assignment.subjectId)) return bad(res, "This subject is marked Not Offered for the selected class and term.", 409);
       const registrations = await prisma.studentSubjectRegistration.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, term: period.term, status: "REGISTERED" } });
       const registeredForSubject = registrations.length ? new Set(registrations.filter(row => row.subjectId === assignment.subjectId).map(row => row.enrollmentId)) : null;
       const rows = submission ? await prisma.studentSubjectResult.findMany({ where: { submissionId: submission.id } }) : [];
       const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
-      return res.json({ assignment, period, submission, assessmentPolicy, roster: enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE" && (!registeredForSubject || registeredForSubject.has(enrollment.id))).map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
+      return res.json({ assignment, period, submission, assessmentPolicy, roster: sortStudentsByName(enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE" && (!registeredForSubject || registeredForSubject.has(enrollment.id)))).map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
     } catch (error) { return fail(res, error, "TEACHER RESULT ROSTER ERROR"); }
   });
 

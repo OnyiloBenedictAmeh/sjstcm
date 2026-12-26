@@ -22,7 +22,7 @@ function fixture({ classId = "class-a", className = classId, sessionId = "sessio
     resultSubjectExemption: { findMany: async () => [{ requirement: { subjectId: "not-taught" } }] },
     tc1CurriculumSubjectAvailability: { findMany: async ({ where }) => notOffered.filter(subjectId => where.subjectId.in.includes(subjectId)).map(subjectId => ({ subjectId })) }
   };
-  return { db, period, results };
+  return { db, period, results, students };
 }
 
 test("term class ranking uses full registered subject averages, ties and competition positions", async () => {
@@ -41,6 +41,20 @@ test("term class ranking uses full registered subject averages, ties and competi
   assert.equal(byId.a.results.find(row => row.subjectId === "not-taught").notTaught, true);
   assert.equal(byId.a.results.some(row => row.subjectId === "not-required"), false);
   assert.equal(byId.a.results.find(row => row.subjectId === "math").position, 1);
+});
+
+test("published result and print rows are alphabetical while score-based positions remain unchanged", async () => {
+  const { db, students } = fixture();
+  const source = Object.fromEntries(students.map(row => [row.student.id, row.student]));
+  source.a.firstName = "Zara"; source.a.middleName = "A"; source.a.lastName = "Same";
+  source.b.firstName = "Ada"; source.b.middleName = "Z"; source.b.lastName = "Same";
+  source.c.firstName = "Ada"; source.c.middleName = "A"; source.c.lastName = "Same";
+  const sorted = (await loadTermClassResults(db, { periodId: "session-a-FIRST", classId: "class-a" })).students;
+  assert.deepEqual(sorted.slice(0, 3).map(student => student.id), ["c", "b", "a"]);
+  const byId = Object.fromEntries(sorted.map(student => [student.id, student]));
+  assert.equal(byId.a.summary.positionNumber, 1);
+  assert.equal(byId.b.summary.positionNumber, 1);
+  assert.equal(byId.c.summary.positionNumber, 3);
 });
 
 test("class, session and term partitions are supplied independently and unpublished classes have no positions", async () => {

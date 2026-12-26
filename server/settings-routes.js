@@ -1,6 +1,13 @@
+import { createHash } from "node:crypto";
 import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
 
 const errorResponse = (res, message, status = 400) => res.status(status).json({ error: message });
+const imageUploadError = (res, error, label) => {
+  if (error?.code === "LIMIT_FILE_SIZE") return errorResponse(res, "Image exceeds the 4 MB upload limit.", 413);
+  if (error?.code?.startsWith("LIMIT_")) return errorResponse(res, "Upload one JPG, PNG or WebP image.", 400);
+  console.error(`${label}:`, error);
+  return errorResponse(res, "Upload one valid JPG, PNG or WebP image.", 400);
+};
 const signatureMatches = (buffer, mime) => {
   if (!buffer) return false;
   if (mime === "image/jpeg") return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
@@ -48,7 +55,9 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
       const invalid = await validateSettingsSection(prisma, section, input);
       if (invalid) return errorResponse(res, invalid);
       const config = JSON.parse(JSON.stringify(current.config));
-      config[section] = input;
+      config[section] = section === "schoolProfile"
+        ? { ...input, principalSignatureSha256: current.config.schoolProfile?.principalSignatureSha256 || "" }
+        : input;
       const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section, reason, config });
       return res.json({ revision: version.revision, versionId: version.id, settings: config[section] });
     } catch (error) { console.error("CENTRAL SETTINGS SAVE ERROR:", error); return errorResponse(res, error?.code === "P2002" ? "Settings changed concurrently. Reload and try again." : "Unable to save settings.", error?.code === "P2002" ? 409 : 500); }
@@ -58,7 +67,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
     app.post("/api/admin/settings/profile/logo", ...admin, (req, res, next) => {
       req.uploadType = "content";
       uploadTools.imageUpload.single("image")(req, res, async error => {
-        if (error) return next(error);
+        if (error) return imageUploadError(res, error, "SCHOOL LOGO UPLOAD ERROR");
         if (!req.file) return errorResponse(res, "Choose a school logo image.");
         const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
         if (reason.length < 4 || reason.length > 1000) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "A logo change reason between 4 and 1000 characters is required."); }
@@ -74,10 +83,11 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
           config.schoolProfile.logoUrl = stored.photoUrl;
           const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
           return res.json({ revision: version.revision, settings: config.schoolProfile });
-        } catch (saveError) {
+      } catch (saveError) {
           console.error("SCHOOL LOGO SAVE ERROR:", saveError);
           if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset);
           else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
+          if (["P2002", "P2034"].includes(saveError?.code)) return errorResponse(res, "School settings changed while the logo was being saved. The logo was not applied; reload settings and retry.", 409);
           return errorResponse(res, "Unable to save the school logo.", 500);
         }
       });
@@ -85,7 +95,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
     app.post("/api/admin/settings/profile/principal-signature", ...admin, (req, res, next) => {
       req.uploadType = "content";
       uploadTools.imageUpload.single("image")(req, res, async error => {
-        if (error) return next(error);
+        if (error) return imageUploadError(res, error, "PRINCIPAL SIGNATURE UPLOAD ERROR");
         if (!req.file) return errorResponse(res, "Choose a principal signature image.");
         const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
         if (reason.length < 4 || reason.length > 1000) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "A signature change reason between 4 and 1000 characters is required."); }
@@ -93,14 +103,22 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
         try {
           const bytes = req.file.buffer || await import("node:fs/promises").then(fs => fs.readFile(req.file.path));
           if (!signatureMatches(bytes, req.file.mimetype)) { await uploadTools.cleanupNewImage({ localPath: req.file.path }); return errorResponse(res, "The signature must be a valid JPG, PNG or WebP image."); }
+          const digest = createHash("sha256").update(bytes).digest("hex");
+          const current = await currentSchoolSettings(prisma, req.user.sub);
+          const currentProfile = current.config.schoolProfile || {};
+          if (currentProfile.principalSignatureUrl && currentProfile.principalSignatureSha256 === digest) {
+            return res.json({ revision: current.revision, versionId: current.id, settings: currentProfile, unchanged: true });
+          }
           uploadedAsset = await uploadTools.storeUploadedImage(req.file, "content", "public");
-          const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
+          const config = JSON.parse(JSON.stringify(current.config));
           config.schoolProfile.principalSignatureUrl = uploadedAsset.photoUrl;
+          config.schoolProfile.principalSignatureSha256 = digest;
           const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
-          return res.json({ revision: version.revision, settings: config.schoolProfile });
+          return res.json({ revision: version.revision, versionId: version.id, settings: config.schoolProfile, unchanged: false });
         } catch (saveError) {
           console.error("PRINCIPAL SIGNATURE SAVE ERROR:", saveError);
           if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset); else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
+          if (["P2002", "P2034"].includes(saveError?.code)) return errorResponse(res, "School settings changed while the signature was being saved. The signature was not applied; reload settings and retry.", 409);
           return errorResponse(res, "Unable to save the principal signature.", 500);
         }
       });
@@ -111,6 +129,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
       try {
         const current = await currentSchoolSettings(prisma, req.user.sub), config = JSON.parse(JSON.stringify(current.config));
         config.schoolProfile.principalSignatureUrl = "";
+        config.schoolProfile.principalSignatureSha256 = "";
         const version = await saveSettingsVersion(prisma, { actorUserId: req.user.sub, section: "schoolProfile", reason, config });
         return res.json({ revision: version.revision, settings: config.schoolProfile });
       } catch (error) { console.error("PRINCIPAL SIGNATURE REMOVE ERROR:", error); return errorResponse(res, "Unable to remove the principal signature.", 500); }

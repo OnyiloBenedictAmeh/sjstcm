@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import ExcelJS from "exceljs";
 import { assignNextStudentId, lockStudentIdSequence } from "./student-id.js";
 import { duplicateOverrideIsRecorded, findExactStudentNameMatches, lockAndFindStudentNameMatches } from "./student-name-matching.js";
-import { isTechnicalClass } from "./student-department-assignments.js";
+import { isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
+import { SCHOOL_DEPARTMENTS } from "./school-departments.js";
 
 const clean = value => typeof value === "string" ? value.trim() : "";
 const normalized = value => clean(value).toLocaleLowerCase("en").replace(/\s+/g, " ");
@@ -112,9 +113,24 @@ async function currentProfile(prisma, userId) {
 }
 
 async function assigned(prisma, profile, classId, sessionId) {
-  const classRecord = await prisma.class.findUnique({ where: { id: classId }, select: { name: true } });
-  if (isTechnicalClass(classRecord?.name)) return null;
   return prisma.formMasterAssignment.findFirst({ where: { staffProfileId: profile.id, classId, sessionId } });
+}
+
+async function enrollmentDepartmentContext(prisma, classId, termValue, departmentValue) {
+  const classRecord = await prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } });
+  if (!classRecord) return { error: "Class not found.", status: 404 };
+  const departmentId = clean(departmentValue), technical = isTechnicalClass(classRecord.name);
+  if (!technical) return departmentId ? { error: "Departments can only be assigned to TC enrollments." } : { classRecord, term: null, departmentId: null };
+  const term = clean(termValue);
+  const choice = await validateDepartmentChoice(prisma, { className: classRecord.name, term, departmentId });
+  return choice.error ? { error: choice.error } : { classRecord, term, departmentId: choice.department?.id || null };
+}
+
+async function saveFormMasterDepartment(tx, context, enrollmentId, actorUserId) {
+  if (!context.term || !context.departmentId) return null;
+  const existing = await tx.studentDepartmentAssignment.findUnique({ where: { enrollmentId_term: { enrollmentId, term: context.term } } });
+  if (existing && existing.departmentId !== context.departmentId) throw Object.assign(new Error("An assigned department can only be changed by an Admin."), { code: "DEPARTMENT_ADMIN_REQUIRED" });
+  return saveEnrollmentDepartment(tx, { enrollmentId, term: context.term, departmentId: context.departmentId, actorUserId });
 }
 
 async function classifyRows(prisma, classId, sessionId, rows) {
@@ -173,7 +189,7 @@ async function classifyRows(prisma, classId, sessionId, rows) {
   return { rows: outputs, actions: assignments };
 }
 
-async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
+async function createStudentAndEnrollment(prisma, classId, sessionId, row, context = null, actorUserId = null) {
   return prisma.$transaction(async tx => {
     await lockStudentIdSequence(tx);
     const exactNameMatches = await lockAndFindStudentNameMatches(tx, row);
@@ -192,6 +208,7 @@ async function createStudentAndEnrollment(prisma, classId, sessionId, row) {
     const existing = await tx.enrollment.findFirst({ where: { studentId: student.id, sessionId } });
     if (existing) throw Object.assign(new Error(existing.classId === classId ? "This student is already enrolled in this class and session." : "This student is already enrolled in another class for this session."), { code: "ENROLLMENT_CONFLICT" });
     const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status: "ENROLLED" } });
+    if (context) await saveFormMasterDepartment(tx, context, enrollment.id, actorUserId);
     return { student, enrollment, created: !uniqueCandidates.length };
   });
 }
@@ -215,11 +232,28 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
       const [classRecord, session, enrollments] = await Promise.all([
         prisma.class.findUnique({ where: { id: req.params.classId } }),
         prisma.session.findUnique({ where: { id: req.params.sessionId } }),
-        prisma.enrollment.findMany({ where: { classId: req.params.classId, sessionId: req.params.sessionId, status: { in: ["ENROLLED", "PROMOTED"] } }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }] })
+        prisma.enrollment.findMany({ where: { classId: req.params.classId, sessionId: req.params.sessionId, status: { in: ["ENROLLED", "PROMOTED"] } }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } }, departmentAssignments: { include: { department: { select: { id: true, name: true } } } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] })
       ]);
       if (!classRecord || !session) return bad(res, "Class or session not found.", 404);
-      return res.json({ class: classRecord, session, students: enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE").map(enrollment => ({ ...enrollment.student, enrollment: { id: enrollment.id, status: enrollment.status } })) });
+      return res.json({ class: classRecord, session, students: enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE").map(enrollment => ({ ...enrollment.student, enrollment: { id: enrollment.id, status: enrollment.status, departmentAssignments: enrollment.departmentAssignments || [] } })) });
     } catch { return bad(res, "Unable to load this roster.", 500); }
+  });
+
+  app.patch("/api/form-master/classes/:classId/sessions/:sessionId/roster/:enrollmentId/department", ...staffGuard, async (req, res) => {
+    const profile = await currentProfile(prisma, req.user.sub);
+    if (!profile) return bad(res, "A current staff profile is required.", 403);
+    if (!await assigned(prisma, profile, req.params.classId, req.params.sessionId)) return bad(res, "This class roster is not assigned to you.", 403);
+    try {
+      const context = await enrollmentDepartmentContext(prisma, req.params.classId, req.body?.term, req.body?.departmentId);
+      if (context.error) return bad(res, context.error, context.status || 400);
+      if (!context.term) return bad(res, "Only a TC enrollment can receive a department assignment.");
+      const enrollment = await prisma.enrollment.findFirst({ where: { id: req.params.enrollmentId, classId: req.params.classId, sessionId: req.params.sessionId, status: { in: ["ENROLLED", "PROMOTED"] } } });
+      if (!enrollment) return bad(res, "Enrollment not found in this assigned class and session.", 404);
+      const existing = await prisma.studentDepartmentAssignment.findUnique({ where: { enrollmentId_term: { enrollmentId: enrollment.id, term: context.term } } });
+      if (existing && existing.departmentId !== context.departmentId) return bad(res, "An assigned department can only be changed by an Admin.", 403);
+      const assignment = await prisma.$transaction(tx => saveFormMasterDepartment(tx, context, enrollment.id, req.user.sub));
+      return res.json({ enrollmentId: enrollment.id, term: context.term, departmentId: context.departmentId, assignment, pending: !context.departmentId });
+    } catch (error) { return error?.code === "DEPARTMENT_ADMIN_REQUIRED" ? bad(res, error.message, 403) : bad(res, "Unable to assign the department.", 500); }
   });
 
   app.post("/api/form-master/classes/:classId/sessions/:sessionId/roster", ...staffGuard, async (req, res) => {
@@ -227,13 +261,20 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
     if (!profile) return bad(res, "A current staff profile is required.", 403);
     try {
       if (!await assigned(prisma, profile, req.params.classId, req.params.sessionId)) return bad(res, "This class roster is not assigned to you.", 403);
+      const departmentContext = await enrollmentDepartmentContext(prisma, req.params.classId, req.body?.departmentTerm, req.body?.departmentId);
+      if (departmentContext.error) return bad(res, departmentContext.error, departmentContext.status || 400);
       const { studentId = "", firstName = "", middleName = "", lastName = "", dateOfBirth = "", email = "", gender = "", phone = "" } = req.body || {};
       const row = { row: 1, studentId: clean(studentId), firstName: clean(firstName), middleName: clean(middleName), lastName: clean(lastName), dateOfBirth: clean(dateOfBirth), email: clean(email), gender: clean(gender), phone: clean(phone) };
+      const enrollMatchedStudent = student => prisma.$transaction(async tx => {
+        const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
+        await saveFormMasterDepartment(tx, departmentContext, enrollment.id, req.user.sub);
+        return enrollment;
+      });
       if (row.studentId) {
         const result = await classifyRows(prisma, req.params.classId, req.params.sessionId, [row]);
         const classified = result.rows[0], action = result.actions.get(1);
         if (classified.status === "MATCHED") {
-          const enrollment = await prisma.enrollment.create({ data: { studentId: action.studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
+          const enrollment = await enrollMatchedStudent({ id: action.studentId });
           return res.status(201).json({ type: "ENROLLED", enrollment, student: classified.matchedStudent });
         }
         return bad(res, classified.reason, classified.status === "ALREADY_ENROLLED" ? 409 : 400);
@@ -243,21 +284,23 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
       const result = await classifyRows(prisma, req.params.classId, req.params.sessionId, [row]);
       const classified = result.rows[0];
       if (classified.status === "MATCHED") {
-        const enrollment = await prisma.enrollment.create({ data: { studentId: result.actions.get(1).studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
+        const enrollment = await enrollMatchedStudent({ id: result.actions.get(1).studentId });
         return res.status(201).json({ type: "ENROLLED", enrollment, student: classified.matchedStudent });
       }
       if (classified.status !== "NEW_STUDENT") return classified.status === "POSSIBLE_DUPLICATE"
         ? res.status(409).json({ error: classified.reason, possibleDuplicates: classified.possibleDuplicates || [] })
         : bad(res, classified.reason, 409);
-      const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row);
+      const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row, departmentContext, req.user.sub);
       return res.status(201).json({ type: saved.created ? "CREATED" : "ENROLLED", student: { id: saved.student.id, studentId: saved.student.studentId, firstName: saved.student.firstName, middleName: saved.student.middleName, lastName: saved.student.lastName }, enrollment: saved.enrollment });
-    } catch (error) { return ["P2002", "ENROLLMENT_CONFLICT", "IDENTITY_CONFLICT"].includes(error?.code) ? bad(res, error.message || "A matching enrollment already exists.", 409) : bad(res, "Unable to add this student.", 500); }
+    } catch (error) { return ["P2002", "ENROLLMENT_CONFLICT", "IDENTITY_CONFLICT", "DEPARTMENT_ADMIN_REQUIRED"].includes(error?.code) ? bad(res, error.message || "A matching enrollment already exists.", error.code === "DEPARTMENT_ADMIN_REQUIRED" ? 403 : 409) : bad(res, "Unable to add this student.", 500); }
   });
 
   for (const action of ["preview", "import"]) app.post(`/api/form-master/classes/:classId/sessions/:sessionId/${action}`, ...staffGuard, async (req, res) => {
     const profile = await currentProfile(prisma, req.user.sub);
     if (!profile) return bad(res, "A current staff profile is required.", 403);
     if (!await assigned(prisma, profile, req.params.classId, req.params.sessionId)) return bad(res, "This class roster is not assigned to you.", 403);
+    const departmentContext = await enrollmentDepartmentContext(prisma, req.params.classId, req.body?.departmentTerm, req.body?.departmentId);
+    if (departmentContext.error) return bad(res, departmentContext.error, departmentContext.status || 400);
     const parsed = await parseImportBody(req.body);
     if (parsed.error) return bad(res, parsed.error);
     try {
@@ -269,10 +312,14 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
         if (!operation) { rows.push(row); continue; }
         try {
           if (operation.kind === "enrollment") {
-            const enrollment = await prisma.enrollment.create({ data: { studentId: operation.studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
+            const enrollment = await prisma.$transaction(async tx => {
+              const created = await tx.enrollment.create({ data: { studentId: operation.studentId, classId: req.params.classId, sessionId: req.params.sessionId, status: "ENROLLED" } });
+              await saveFormMasterDepartment(tx, departmentContext, created.id, req.user.sub);
+              return created;
+            });
             rows.push({ ...row, status: "ENROLLED", enrollmentId: enrollment.id, reason: "Existing student enrolled in this class." });
           } else if (operation.kind === "new") {
-            const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row);
+            const saved = await createStudentAndEnrollment(prisma, req.params.classId, req.params.sessionId, row, departmentContext, req.user.sub);
             rows.push({ ...row, status: "ENROLLED", studentId: saved.student.studentId, enrollmentId: saved.enrollment.id, reason: saved.created ? "New student registered and permanent ID assigned." : "Existing student matched and enrolled without changing their ID." });
           } else {
             const registration = await prisma.pendingStudentRegistration.create({ data: { identityKey: operation.identityKey, firstName: row.firstName, middleName: row.middleName || null, lastName: row.lastName, dateOfBirth: dateValue(row.dateOfBirth), email: row.email || null, gender: row.gender || null, phone: row.phone || null, classId: req.params.classId, sessionId: req.params.sessionId, requestedByUserId: req.user.sub } });
@@ -286,13 +333,21 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
 
   app.get("/api/admin/form-master/options", ...adminGuard, async (_req, res) => {
     try {
-      const [staff, classes, sessions] = await Promise.all([
+      const [staff, classes, sessions, departments] = await Promise.all([
         prisma.staffProfile.findMany({ where: { employmentStatus: "CURRENT", user: { role: "STAFF" } }, select: { id: true, fullName: true, userId: true }, orderBy: { fullName: "asc" } }),
         prisma.class.findMany({ orderBy: { name: "asc" } }),
-        prisma.session.findMany({ orderBy: { name: "desc" } })
+        prisma.session.findMany({ orderBy: { name: "desc" } }),
+        prisma.department.findMany({ where: { name: { in: SCHOOL_DEPARTMENTS } }, select: { id: true, name: true }, orderBy: { name: "asc" } })
       ]);
-      return res.json({ staff, classes, sessions });
+      return res.json({ staff, classes, sessions, departments });
     } catch { return bad(res, "Unable to load Form Master options.", 500); }
+  });
+
+  app.get("/api/form-master/departments", ...staffGuard, async (req, res) => {
+    const profile = await currentProfile(prisma, req.user.sub);
+    if (!profile) return bad(res, "A current staff profile is required.", 403);
+    try { return res.json(await prisma.department.findMany({ where: { name: { in: SCHOOL_DEPARTMENTS } }, select: { id: true, name: true }, orderBy: { name: "asc" } })); }
+    catch { return bad(res, "Unable to load existing departments.", 500); }
   });
 
   app.get("/api/admin/form-master/assignments", ...adminGuard, async (_req, res) => {
@@ -306,7 +361,6 @@ export function registerFormMasterRoutes(app, prisma, auth, allow, requirePermis
     try {
       const classRecord = await prisma.class.findUnique({ where: { id: classId }, select: { name: true } });
       if (!classRecord) return bad(res, "Class not found.", 404);
-      if (isTechnicalClass(classRecord.name)) return bad(res, "Technical College enrollment requires the department-aware Admin student workflow.", 409);
       const profile = await prisma.staffProfile.findUnique({ where: { id: staffProfileId }, include: { user: { select: { role: true } } } });
       if (!profile || profile.employmentStatus !== "CURRENT" || profile.user?.role !== "STAFF") return bad(res, "Choose a current staff account.", 400);
       const assignment = await prisma.formMasterAssignment.create({ data: { staffProfileId, classId, sessionId } });

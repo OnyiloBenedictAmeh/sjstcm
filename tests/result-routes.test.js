@@ -589,8 +589,9 @@ test("student result retrieval is identity-scoped and returns only class-publish
 async function addRegistration(enrollmentId, subjectId) {
   db.studentSubjectRegistration.push({ id: `registration-${enrollmentId}-${subjectId}`, enrollmentId, studentId: db.enrollment.find(row => row.id === enrollmentId).studentId, classId: "class1", sessionId: "session1", term: "FIRST", subjectId, status: "REGISTERED", departmentId: null });
 }
-async function marksheetWorkbook() {
-  const response = await call("/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST", "admin");
+async function marksheetWorkbook(subjectId = "") {
+  const query = new URLSearchParams({ classId: "class1", sessionId: "session1", term: "FIRST", ...(subjectId ? { subjectId } : {}) });
+  const response = await call(`/api/teacher/results/marksheet?${query}`, "admin");
   assert.equal(response.status, 200);
   const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
   return workbook;
@@ -609,6 +610,97 @@ async function confirmMarksheet(preview, workbook, user = "admin", token = previ
   form.append("workbook", new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "completed.xlsx");
   return fetch(`${origin}/api/teacher/results/marksheet/confirm`, { method: "POST", headers: { "x-user": user, "x-marksheet-preview-token": token }, body: form });
 }
+
+test("subject marksheets use registered JSS and TC students, subject worksheet names, and readable filenames", async () => {
+  const math = await createSubject("Basic Electricity / DC: Circuits?"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id);
+  for (const className of ["JSS 2", "TC2"]) {
+    db.class[0].name = className;
+    const response = await call(`/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST&subjectId=${encodeURIComponent(math.id)}`, "teacher");
+    assert.equal(response.status, 200);
+    const filename = decodeURIComponent(response.headers.get("content-disposition").match(/filename\*=UTF-8''([^;]+)/i)[1]);
+    assert.equal(filename, `Basic_Electricity_DC_Circuits__${className.replace(/ /g, "_")}_First_Term_2026-2027.xlsx`);
+    const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+    const sheet = workbook.worksheets.find(item => !["Instructions", "_Metadata"].includes(item.name));
+    assert.equal(sheet.name, "Basic Electricity   DC  Circuit");
+    assert.equal(sheet.getCell("A5").value, 1, "subject sheet includes a serial number");
+    assert.equal(sheet.getCell("B5").value, "SJ-001");
+    assert.equal(sheet.getCell("B6").value, null, "unregistered students are not included in a subject sheet");
+    const subjects = await json(await call("/api/teacher/results/marksheet/subjects?classId=class1&sessionId=session1&term=FIRST", "teacher"));
+    assert.deepEqual(subjects, [{ id: math.id, name: math.name }]);
+  }
+});
+
+test("online teacher roster sorts by surname, then first and middle names", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); const period = await createPeriod();
+  db.student[0].firstName = "Zara"; db.student[0].lastName = "Able";
+  db.student[1].firstName = "Ada"; db.student[1].lastName = "Zulu";
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const response = await call(`/api/teacher/results/assignments/${db.teachingAssignment[0].id}/periods/${period.id}/roster`, "teacher");
+  assert.equal(response.status, 200);
+  assert.deepEqual((await json(response)).roster.map(row => row.studentId), ["SJ-001", "SJ-002"]);
+});
+
+test("subject import matches Student IDs, updates editable results, preserves blank cells, and reports unchanged rows", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); const period = await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  db.resultSubmission.push({ id: "draft-math", resultPeriodId: period.id, sessionId: "session1", classId: "class1", subjectId: math.id, teachingAssignmentId: db.teachingAssignment[0].id, status: "DRAFT" });
+  db.studentSubjectResult.push({ id: "existing-math", resultPeriodId: period.id, studentId: "student1", enrollmentId: "enroll1", classId: "class1", sessionId: "session1", subjectId: math.id, submissionId: "draft-math", attendance: "PRESENT", ca1Score: 4, ca2Score: 5, ca3Score: 6, ca4Score: 7, caScore: 22, examScore: 31, totalScore: 53, grade: "C" });
+  const workbook = await marksheetWorkbook(math.id), sheet = workbook.getWorksheet("Mathematics");
+  assert.deepEqual([sheet.getCell("E5").value, sheet.getCell("F5").value, sheet.getCell("J5").value], [4, 5, 31]);
+  sheet.getCell("C5").value = "Name is not used as the import key";
+  sheet.getCell("F5").value = 8;
+  const uploadedBytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const previewResponse = await uploadMarksheet(workbook, "admin", uploadedBytes), preview = await json(previewResponse);
+  assert.equal(previewResponse.status, 200, JSON.stringify(preview));
+  assert.deepEqual(preview.summary, { updatedRows: 1, unchangedRows: 1, rejectedRows: 0 });
+  const confirmation = await confirmMarksheet(preview, workbook, "admin", preview.previewToken, uploadedBytes);
+  assert.equal(confirmation.status, 201, JSON.stringify(await json(confirmation)));
+  const stored = db.studentSubjectResult.find(row => row.id === "existing-math");
+  assert.deepEqual([stored.ca1Score, stored.ca2Score, stored.ca3Score, stored.ca4Score, stored.caScore, stored.examScore, stored.totalScore], [4, 8, 6, 7, 25, 31, 56]);
+  assert.equal(db.studentSubjectResult.some(row => row.enrollmentId === "enroll2"), false, "an entirely blank row does not create a score record");
+  assert.equal(db.marksheetImport[0].affectedCount, 1);
+});
+
+test("subject import rejects duplicate and unknown IDs, invalid values, and altered subject context", async () => {
+  const math = await createSubject("Mathematics"); await assign("staff1", math.id); await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll2", math.id);
+  const duplicate = await marksheetWorkbook(math.id), duplicateSheet = duplicate.getWorksheet("Mathematics");
+  duplicateSheet.getCell("B6").value = duplicateSheet.getCell("B5").value;
+  const duplicatePreview = await json(await uploadMarksheet(duplicate));
+  assert.match(duplicatePreview.rejected.flatMap(row => row.reasons).join(" "), /Duplicate Student ID/);
+
+  const unknown = await marksheetWorkbook(math.id); unknown.getWorksheet("Mathematics").getCell("B6").value = "UNKNOWN-ID";
+  const unknownPreview = await json(await uploadMarksheet(unknown));
+  assert.match(unknownPreview.rejected.flatMap(row => row.reasons).join(" "), /unknown or not enrolled/);
+
+  const invalid = await marksheetWorkbook(math.id); invalid.getWorksheet("Mathematics").getCell("E5").value = 11;
+  const invalidPreview = await json(await uploadMarksheet(invalid));
+  assert.match(invalidPreview.rejected.flatMap(row => row.reasons).join(" "), /ca1Score must be a whole number/);
+
+  const wrongSubject = await marksheetWorkbook(math.id), metadata = wrongSubject.getWorksheet("_Metadata");
+  let subjectRow = 0; metadata.eachRow((row, rowNumber) => { if (row.getCell(1).value === "subjectId") subjectRow = rowNumber; });
+  metadata.getCell(subjectRow, 2).value = "another-subject";
+  const wrongContext = await uploadMarksheet(wrongSubject);
+  const wrongContextBody = await json(wrongContext);
+  assert.equal(wrongContext.status, 403, JSON.stringify(wrongContextBody));
+  assert.match(wrongContextBody.error, /Selected subject is not registered/);
+});
+
+test("subject downloads and imports retain teacher authorization and submitted-result locks", async () => {
+  const math = await createSubject("Mathematics"), art = await createSubject("Visual Arts");
+  await assign("staff1", math.id); await assign("staff2", art.id); const period = await createPeriod();
+  await addRegistration("enroll1", math.id); await addRegistration("enroll1", art.id);
+  assert.equal((await call(`/api/teacher/results/marksheet?classId=class1&sessionId=session1&term=FIRST&subjectId=${art.id}`, "teacher")).status, 403);
+  assert.equal((await call("/api/teacher/results/marksheet/subjects?classId=class1&sessionId=session1&term=FIRST", "helper")).status, 403);
+
+  db.resultSubmission.push({ id: "submitted-math", resultPeriodId: period.id, sessionId: "session1", classId: "class1", subjectId: math.id, teachingAssignmentId: db.teachingAssignment.find(row => row.subjectId === math.id).id, status: "SUBMITTED" });
+  const workbook = await marksheetWorkbook(math.id), sheet = workbook.getWorksheet("Mathematics");
+  sheet.getCell("E5").value = 5;
+  const preview = await json(await uploadMarksheet(workbook));
+  assert.equal((await confirmMarksheet(preview, workbook)).status, 409);
+  assert.equal(db.studentSubjectResult.length, 0);
+});
 
 test("Excel marksheet uses official identities, registered subject combinations, N/A and server-calculated draft scores", async () => {
   const math = await createSubject("Mathematics"), art = await createSubject("Visual Arts");
