@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { assessPromotion, registerPhase5Routes } from "../server/phase5-routes.js";
 import { defaultSchoolSettings } from "../server/central-settings.js";
 
-const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], departmentAssignments: [], departmentAudits: [], targetClassName: "JSS 2", requirements: [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }], notOfferedSubjectIds: [], className: "JSS 1", settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
+const state = { staffStatus: "CURRENT", payments: [], audits: [], settingsAudits: [], decisions: [], enrollments: [], departmentAssignments: [], departmentAudits: [], targetClassName: "JSS 2", requirements: [{ subjectId: "math", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON", subject: { id: "math", name: "Math" } }], notOfferedSubjectIds: [], className: "JSS 1", settings: { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }, central: defaultSchoolSettings(), snapshotConfig: null, periodVersionId: null, revision: 1, studentId: "student-db-1", studentCode: "ST-100", sessionId: "session-1", term: "FIRST", promotionPolicyQuery: null };
 let server, origin;
 const middlewareAuth = (req, res, next) => { const role = req.get("x-role"); if (!role) return res.status(401).json({ error: "Authentication required" }); req.user = { role, sub: req.get("x-user") || "staff-1" }; next(); };
 const allow = (...roles) => (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ error: "Forbidden" });
@@ -69,7 +69,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
-beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.departmentAssignments = []; state.departmentAudits = []; state.targetClassName = "JSS 2"; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.className = "JSS 1"; state.requirements = [{ subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } }]; state.notOfferedSubjectIds = []; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
+beforeEach(() => { state.staffStatus = "CURRENT"; state.payments = []; state.audits = []; state.settingsAudits = []; state.decisions = []; state.departmentAssignments = []; state.departmentAudits = []; state.targetClassName = "JSS 2"; state.revision = 1; state.periodVersionId = null; state.snapshotConfig = null; state.className = "JSS 1"; state.requirements = [{ subjectId: "math", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON", subject: { id: "math", name: "Math" } }]; state.notOfferedSubjectIds = []; state.central = defaultSchoolSettings(); state.central.finance = { ...state.central.finance, price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; state.enrollments = [{ id: "enrollment-source", studentId: state.studentId, classId: "class-1", sessionId: state.sessionId, status: "ENROLLED" }]; state.settings = { id: "default", price: 25, scope: "PER_TERM", paymentRequired: true, schoolAddress: "Makurdi" }; });
 
 function request(path, { role = "STAFF", user = "staff-1", permissions = "BURSARY_PAYMENTS_MANAGE", method = "GET", body, headers = {} } = {}) {
   return fetch(`${origin}${path}`, { method, headers: { ...(role ? { "x-role": role } : {}), "x-user": user, "x-permissions": permissions, ...(body ? { "content-type": "application/json" } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -166,8 +166,8 @@ test("Not Offered TC1 First Term subjects are omitted from official cards and pr
   state.className = "TC1";
   state.settings.paymentRequired = false;
   state.requirements = [
-    { subjectId: "math", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "math", name: "Math" } },
-    { subjectId: "english", scopeKey: "TC1_FIRST_COMPULSORY", subject: { id: "english", name: "English" } }
+    { subjectId: "math", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON", subject: { id: "math", name: "Math" } },
+    { subjectId: "english", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON", subject: { id: "english", name: "English" } }
   ];
   state.notOfferedSubjectIds = ["english"];
 
@@ -185,14 +185,39 @@ test("Not Offered TC1 First Term subjects are omitted from official cards and pr
 });
 
 test("official card uses its result-period template snapshot without bypassing payment authorization",async()=>{
-  const config=defaultSchoolSettings();config.finance={...config.finance,price:25,scope:"PER_SESSION",paymentRequired:true,schoolAddress:"Snapshot address"};config.reportSheet.heading="HISTORICAL TEMPLATE";config.reportSheet.pageLayout="A4_LANDSCAPE";config.assessmentDomains=[{type:"AFFECTIVE",name:"Conduct",criteria:["Respect"],scale:[{score:1,label:"Poor"}]}];
+  const config=defaultSchoolSettings();config.finance={...config.finance,price:25,scope:"PER_SESSION",paymentRequired:true,schoolAddress:"Snapshot address"};config.reportSheet.heading="HISTORICAL TEMPLATE";config.reportSheet.pageLayout="A4_LANDSCAPE";config.assessmentDomains=[{type:"AFFECTIVE",name:"Conduct",criteria:["Respect"],scale:[{score:1,label:"Poor"}]}];config.schoolProfile.principalName="Previous Principal";config.schoolProfile.principalSignatureUrl="https://assets.test/previous-signature.png";
   state.periodVersionId="policy-v1";state.snapshotConfig=config;
+  state.central.schoolProfile={...state.central.schoolProfile,principalName:"Current Principal",principalSignatureUrl:"https://assets.test/current-signature.png"};
   let response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
   assert.equal(response.status,402,"unpaid students cannot access official print payload");
   state.payments.push({id:"payment-session",studentId:state.studentId,sessionId:state.sessionId,term:"SECOND",status:"CONFIRMED"});
   response=await request("/api/student/results/card?sessionId=session-1&term=FIRST",{role:"STUDENT",user:"student-user",permissions:""});
   assert.equal(response.status,200);const payload=await response.json();
   assert.equal(payload.template.heading,"HISTORICAL TEMPLATE");assert.equal(payload.template.pageLayout,"A4_LANDSCAPE");assert.equal(payload.assessment.caMaxima[0],10);assert.deepEqual(payload.assessmentDomains,config.assessmentDomains);
+  assert.equal(payload.school.principalName,"Current Principal");assert.equal(payload.school.principalSignatureUrl,"https://assets.test/current-signature.png","current principal identity overlays the historical period snapshot");
+});
+
+test("student and Admin report-card APIs both return the latest principal profile for current and batch printing", async () => {
+  state.settings.paymentRequired = false;
+  state.periodVersionId = "policy-v1";
+  state.snapshotConfig = defaultSchoolSettings();
+  state.snapshotConfig.schoolProfile.principalName = "Previous Principal";
+  state.snapshotConfig.schoolProfile.principalSignatureUrl = "https://assets.test/old.png";
+  state.central.schoolProfile = { ...state.central.schoolProfile, principalName: "Updated Principal", principalSignatureUrl: "https://assets.test/new.png" };
+
+  const student = await request("/api/student/results/card?sessionId=session-1&term=FIRST", { role: "STUDENT", user: "student-user", permissions: "" });
+  const admin = await request("/api/admin/results/card?studentId=ST-100&sessionId=session-1&term=FIRST", { role: "ADMIN", permissions: "" });
+  assert.equal(student.status, 200);
+  assert.equal(admin.status, 200);
+  for (const response of [student, admin]) {
+    const payload = await response.json();
+    assert.equal(payload.school.principalName, "Updated Principal");
+    assert.equal(payload.school.principalSignatureUrl, "https://assets.test/new.png");
+  }
+
+  const adminSource = await (await import("node:fs/promises")).readFile(new URL("../public/js/admin.js", import.meta.url), "utf8");
+  assert.match(adminSource, /api\(`\/api\/admin\/results\/card\?\$\{query\}`\)/, "individual and whole-school batch cards share the live Admin card API");
+  assert.match(adminSource, /window\.renderOfficialReport\(payload, doc, \{ actions: false \}\)/, "batch printing renders the same current-settings payload");
 });
 
 test("Admin cash recording retains actor and audit, and reprinting does not create another payment", async () => {

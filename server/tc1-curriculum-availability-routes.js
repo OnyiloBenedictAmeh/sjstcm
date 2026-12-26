@@ -26,7 +26,7 @@ export function registerTc1CurriculumAvailabilityRoutes(app, prisma, { admin, se
       const subjectIds = resolved.mapped.map(row => row.subject.id);
       const [availability, requirements, history] = await Promise.all([
         prisma.tc1CurriculumSubjectAvailability.findMany({ where: { sessionId, subjectId: { in: subjectIds } } }),
-        prisma.classSubjectRequirement.findMany({ where: { classId: resolved.classId, sessionId, subjectId: { in: subjectIds }, term: "FIRST", departmentId: null, scopeKey: "TC1_FIRST_COMPULSORY" }, select: { subjectId: true } }),
+        prisma.classSubjectRequirement.findMany({ where: { classId: resolved.classId, sessionId, subjectId: { in: subjectIds }, term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" }, select: { subjectId: true } }),
         prisma.tc1CurriculumSubjectAvailabilityAudit.findMany({ where: { sessionId, subjectId: { in: subjectIds } }, include: { actor: { select: { id: true, email: true, username: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] })
       ]);
       const availabilityBySubject = new Map(availability.map(row => [row.subjectId, row]));
@@ -63,7 +63,7 @@ export function registerTc1CurriculumAvailabilityRoutes(app, prisma, { admin, se
         if (resolved.classId !== req.params.classId) return { missingClass: true };
         const subject = resolved.mapped.find(row => row.subject.id === subjectId)?.subject;
         if (!subject) return { invalidSubject: true };
-        const requirement = await tx.classSubjectRequirement.findFirst({ where: { classId: resolved.classId, sessionId, subjectId, term: "FIRST", departmentId: null, scopeKey: "TC1_FIRST_COMPULSORY" }, select: { id: true } });
+        const requirement = await tx.classSubjectRequirement.findFirst({ where: { classId: resolved.classId, sessionId, subjectId, term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" }, select: { id: true } });
         if (!requirement) return { missingRequirement: true };
 
         const state = await tx.tc1CurriculumSubjectAvailability.findUnique({ where: { sessionId_subjectId: { sessionId, subjectId } } });

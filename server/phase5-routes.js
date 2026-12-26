@@ -1,7 +1,7 @@
 import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
 import { registerAnnualReportRoutes } from "./annual-report-routes.js";
 import { loadTermClassResults } from "./term-class-ranking.js";
-import { getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
+import { filterNotOfferedTc1FirstTermRequirements, getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
 import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
@@ -27,6 +27,20 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       if (version?.config) return version.config;
     }
     return null;
+  };
+  // Academic policy and report layout remain period-versioned, while principal
+  // details are current school identity data and must be reflected on every
+  // reprint. Overlay only the school profile so historical result calculations,
+  // payment rules and report templates stay tied to their original period.
+  const reportCardConfigForPeriod = async (period, storedConfig) => {
+    const config = storedConfig || defaultSchoolSettings();
+    const current = await prisma.schoolSettingsCurrent?.findUnique?.({
+      where: { id: "default" },
+      select: { version: { select: { config: true } } }
+    });
+    const currentProfile = current?.version?.config?.schoolProfile;
+    if (!currentProfile) return config;
+    return { ...config, schoolProfile: { ...config.schoolProfile, ...currentProfile } };
   };
   const promotionPolicyForPeriod = async period => {
     const config = await configForPeriod(period);
@@ -140,7 +154,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const enrollment = student.enrollments[0];
       if (!enrollment || !await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: enrollment.classId } })) return fail(res, "Results have not been published for this student.", 404);
       const storedConfig = await configForPeriod(period);
-      const config = storedConfig || defaultSchoolSettings();
+      const config = await reportCardConfigForPeriod(period, storedConfig);
       const legacySettings = storedConfig ? null : await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
       const settings = storedConfig ? { ...config.finance, schoolProfile: config.schoolProfile } : { ...config.finance, ...legacySettings, schoolProfile: config.schoolProfile };
       if (settings?.paymentRequired) {
@@ -155,7 +169,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
         prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, include: { subject: { select: { id: true, name: true } } }, orderBy: { subject: { name: "asc" } } })
       ]);
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
-      const offeredRequirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+      const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
       const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
       const resultBySubject = new Map(results.map(row => [row.subjectId, row]));
       const exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
@@ -200,7 +214,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       if (!period) return fail(res, "No result period exists for this session and term.", 404);
       const enrollment = student.enrollments[0];
       if (!enrollment || !await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: enrollment.classId } })) return fail(res, "Results have not been published for this student.", 404);
-      const storedConfig = await configForPeriod(period), config = storedConfig || defaultSchoolSettings();
+      const storedConfig = await configForPeriod(period), config = await reportCardConfigForPeriod(period, storedConfig);
       const legacySettings = storedConfig ? null : await prisma.resultCardSettings.findUnique({ where: { id: "default" } });
       const settings = storedConfig ? { ...config.finance, schoolProfile: config.schoolProfile } : { ...config.finance, ...legacySettings, schoolProfile: config.schoolProfile };
       if (settings?.paymentRequired) {
@@ -215,7 +229,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
         prisma.classSubjectRequirement.findMany({ where: { classId: enrollment.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, include: { subject: { select: { id: true, name: true } } }, orderBy: { subject: { name: "asc" } } })
       ]);
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
-      const offeredRequirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+      const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
       const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
       const classSummary = classTerm?.students.find(row => row.id === student.id)?.summary;
       const resultBySubject = new Map(results.map(row => [row.subjectId, row])), exemptBySubject = new Map(exemptions.map(row => [row.requirement.subjectId, row]));
@@ -256,7 +270,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       ]);
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: String(classId), className: classRow?.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const excluded = exemptions.map(row => row.requirement.subjectId);
-      const required = requirements.filter(row => !excluded.includes(row.subjectId) && !(row.scopeKey === "TC1_FIRST_COMPULSORY" && notOfferedSubjectIds.has(row.subjectId))).map(row => row.subjectId), results = submissions.flatMap(submission => submission.results);
+      const required = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRow?.name, term: period.term, notOfferedSubjectIds }).filter(row => !excluded.includes(row.subjectId)).map(row => row.subjectId), results = submissions.flatMap(submission => submission.results);
       return res.json(enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE").map(enrollment => {
         const applicable = results.filter(row => row.studentId === enrollment.studentId);
         const assessment = assessPromotion({ results: applicable, requiredSubjectIds: required, subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
@@ -283,7 +297,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: classRow?.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const submissions = await prisma.resultSubmission.findMany({ where: { resultPeriodId, classId: enrollment.classId, status: "APPROVED" }, include: { results: true } });
       const excluded = exemptions.map(row => row.requirement.subjectId);
-      const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: requirements.filter(row => !excluded.includes(row.subjectId) && !(row.scopeKey === "TC1_FIRST_COMPULSORY" && notOfferedSubjectIds.has(row.subjectId))).map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
+      const assessment = assessPromotion({ results: submissions.flatMap(row => row.results).filter(row => row.studentId === enrollment.studentId), requiredSubjectIds: filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRow?.name, term: period.term, notOfferedSubjectIds }).filter(row => !excluded.includes(row.subjectId)).map(row => row.subjectId), subjectRequirements: policy.subjectRequirements, minimumAverage: policy.minimumAverage });
       if (action === "APPROVE" && policy.reviewSettings?.allowOverride === false && assessment.eligibility !== "ELIGIBLE") return fail(res, "This policy does not allow approval when results are ineligible or require review.", 409);
       const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
       let targetDepartmentId = "";

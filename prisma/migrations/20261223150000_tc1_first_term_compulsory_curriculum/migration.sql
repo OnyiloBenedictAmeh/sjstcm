@@ -80,7 +80,7 @@ BEGIN
   SELECT 'tc1_first_requirement_' || lower(replace(target_class."id", '-', '_')) || '_'
          || lower(replace(session."id", '-', '_')) || '_' || lpad(mapped."sortOrder"::TEXT, 2, '0'),
          target_class."id", session."id", mapped."subjectId", 'FIRST', NULL,
-         'TC1_FIRST_COMPULSORY', CURRENT_TIMESTAMP
+         'FIRST:COMMON', CURRENT_TIMESTAMP
   FROM target_class
   CROSS JOIN "Session" session
   CROSS JOIN mapped

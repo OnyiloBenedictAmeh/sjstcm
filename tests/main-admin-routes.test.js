@@ -125,7 +125,7 @@ test("new academic sessions transactionally receive the 23 common TC1 First Term
   const session = await response.json();
   const requirements = db.classSubjectRequirement.filter(row => row.sessionId === session.id);
   assert.equal(requirements.length, 23);
-  assert.ok(requirements.every(row => row.classId === "tc1" && row.term === "FIRST" && row.departmentId === null && row.scopeKey === "TC1_FIRST_COMPULSORY"));
+  assert.ok(requirements.every(row => row.classId === "tc1" && row.term === "FIRST" && row.departmentId === null && row.scopeKey === "FIRST:COMMON"));
   assert.deepEqual(db.student, existingStudent);
   assert.deepEqual(db.enrollment, existingEnrollment);
   assert.deepEqual(db.academicRecord, existingRecords);

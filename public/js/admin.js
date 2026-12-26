@@ -1226,6 +1226,7 @@ function openStudentForm() {
 
 
   form.reset();
+  studentFormState?.markClean();
 
 
   setMessage(
@@ -1271,11 +1272,7 @@ function closeStudentForm() {
   if (!modal) return true;
   const form = $("#add-student-form");
   if (form?.dataset.submitting === "true") return false;
-  const hasEnteredValues = form && [...form.elements].some(field => {
-    if (!field.name || field.name === "provisionPortalAccount" || field.type === "submit" || field.type === "button") return false;
-    return field.type === "file" ? Boolean(field.files?.length) : Boolean(String(field.value || "").trim());
-  });
-  if (hasEnteredValues && !window.confirm("Discard the unsaved student details?")) return false;
+  if (studentFormState && !studentFormState.canClose(message => window.confirm(message))) return false;
 
 
   modal.classList.add("hidden");
@@ -1286,6 +1283,8 @@ function closeStudentForm() {
   $("#add-student-button")?.focus({ preventScroll: true });
   return true;
 }
+
+const studentFormState = window.AdminUIWorkflows?.createStudentFormState($("#add-student-form"));
 
 
 $("#add-student-button")
@@ -1400,6 +1399,7 @@ $("#add-student-form")
           if (form.elements.sessionId) form.elements.sessionId.value = retainedSessionId;
           form.elements.provisionPortalAccount.checked = true;
         }
+        studentFormState?.markClean();
 
 
         const preview =
@@ -6637,7 +6637,7 @@ function initializeCentralSettings() {
     }catch(error){const status=form.querySelector(".form-status");if(status){status.textContent=error.message;status.className="form-status error";}}
   }));
   $("#school-logo-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/logo",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#school-settings-status","Logo saved in a new settings version.","success");await loadCentralSettings();}catch(error){setMessage("#school-settings-status",error.message,"error");}});
-  $("#principal-signature-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/principal-signature",{method:"POST",body:new FormData(event.currentTarget)});setMessage("#principal-signature-status","Principal signature saved and audited.","success");event.currentTarget.reset();await loadCentralSettings();}catch(error){setMessage("#principal-signature-status",error.message,"error");}});
+  $("#principal-signature-upload-form")?.addEventListener("submit",async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type="submit"]');if(form.dataset.submitting==="true")return;form.dataset.submitting="true";if(button)button.disabled=true;try{const result=await api("/api/admin/settings/profile/principal-signature",{method:"POST",body:new FormData(form)});window.AdminUIWorkflows.applyPrincipalSignatureResult(centralSettingsCache,result,$("#principal-signature-preview"),$("#principal-signature-empty"));setMessage("#principal-signature-status",result.unchanged?"This signature is already saved. No duplicate file or settings version was created.":"Principal signature saved and audited.","success");form.reset();}catch(error){window.AdminUIWorkflows.restorePrincipalSignaturePreview(centralSettingsCache,$("#principal-signature-preview"),$("#principal-signature-empty"));setMessage("#principal-signature-status",error.message,"error");}finally{delete form.dataset.submitting;if(button)button.disabled=false;}});
   $("#principal-signature-upload-form [name=image]")?.addEventListener("change",event=>{const file=event.currentTarget.files?.[0],preview=$("#principal-signature-preview"),empty=$("#principal-signature-empty");if(!file||!preview)return;if(preview.dataset.objectUrl)URL.revokeObjectURL(preview.dataset.objectUrl);const url=URL.createObjectURL(file);preview.dataset.objectUrl=url;preview.src=url;preview.hidden=false;if(empty)empty.hidden=true;});
   $("#principal-signature-remove-form")?.addEventListener("submit",async event=>{event.preventDefault();try{await api("/api/admin/settings/profile/principal-signature/remove",{method:"POST",body:JSON.stringify({reason:event.currentTarget.elements.reason.value})});setMessage("#principal-signature-status","Principal signature removed and audited.","success");event.currentTarget.reset();await loadCentralSettings();}catch(error){setMessage("#principal-signature-status",error.message,"error");}});
 }

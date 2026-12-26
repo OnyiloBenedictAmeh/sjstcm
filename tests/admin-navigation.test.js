@@ -43,7 +43,8 @@ test("Add Student is a fixed, scroll-contained dialog that closes safely on navi
   assert.match(html, /role="dialog" aria-modal="true" aria-labelledby="add-student-title"/);
   assert.match(html, /id="add-student-form"/);
   assert.match(js, /if \(!closeStudentForm\(\)\) return;/);
-  assert.match(js, /hasEnteredValues[\s\S]{0,450}Discard the unsaved student details/);
+  assert.match(js, /studentFormState && !studentFormState\.canClose/);
+  assert.match(js, /createStudentFormState\(\$\("#add-student-form"\)\)/);
   assert.match(js, /event\.target === event\.currentTarget\) closeStudentForm/);
   assert.match(js, /event\.key === "Escape"[\s\S]{0,180}closeStudentForm/);
   assert.match(css, /#add-student-modal:not\(\.hidden\)\s*\{\s*position:\s*fixed/);

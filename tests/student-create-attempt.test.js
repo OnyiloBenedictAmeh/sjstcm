@@ -22,6 +22,8 @@ test("server serializes normalized same-name admissions and replays an existing 
   const admin = await readFile(new URL("../public/js/admin.js", import.meta.url), "utf8");
   assert.match(matcher, /pg_advisory_xact_lock\(hashtextextended/);
   assert.match(server, /priorInTransaction/);
+  assert.ok(server.indexOf("if (previousRequest.length) return replayStudentRequest(previousRequest[0])") < server.indexOf("const possibleMatches = await lockAndFindStudentNameMatches"), "same-key retries replay before creating another identity or enrolling it");
+  assert.match(server, /ON CONFLICT \(\"actorScope\", \"keyHash\"\) DO NOTHING RETURNING \"id\"/);
   assert.match(server, /STUDENT_POSSIBLE_DUPLICATE/);
   assert.match(server, /StudentCreateRequest/);
   assert.match(server, /req\.user\.role !== "ADMIN"/);

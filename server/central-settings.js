@@ -42,6 +42,7 @@ const DEFAULT_CONFIG = {
     principalName: "",
     principalTitle: "",
     principalSignatureUrl: "",
+    principalSignatureSha256: "",
     principalPublic: false,
     colours: { navy: "#082b59", accent: "#0057b8", gold: "#f7c900" }
   },
@@ -123,6 +124,7 @@ export async function validateSettingsSection(prisma, section, input) {
     if (typeof p.principalPublic !== "boolean") return "Principal visibility must be enabled or disabled explicitly.";
     if (typeof p.logoUrl !== "string" || p.logoUrl.length > 2048 || !(p.logoUrl.startsWith("/assets/images/") || p.logoUrl.startsWith("/uploads/content/") || /^https:\/\//i.test(p.logoUrl))) return "Logo must use an existing school asset, shared content upload, or HTTPS URL.";
     if (typeof p.principalSignatureUrl !== "string" || p.principalSignatureUrl.length > 2048 || (p.principalSignatureUrl && !(p.principalSignatureUrl.startsWith("/uploads/content/") || /^https:\/\//i.test(p.principalSignatureUrl)))) return "Principal signature must use a shared content upload or HTTPS URL.";
+    if (p.principalSignatureSha256 !== undefined && p.principalSignatureSha256 !== "" && !/^[a-f0-9]{64}$/i.test(p.principalSignatureSha256)) return "Principal signature fingerprint is invalid.";
     return null;
   }
   if (section === "academic") {

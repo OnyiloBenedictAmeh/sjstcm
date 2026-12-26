@@ -7,7 +7,9 @@ import { registerSchoolSettingsRoutes } from "../server/settings-routes.js";
 
 const state = { revision: 1, config: defaultSchoolSettings(), audits: [] };
 let server, origin;
-const uploadTools={imageUpload:{single:()=> (req,_res,done)=>{req.file={buffer:Buffer.from([137,80,78,71,13,10,26,10,0]),mimetype:"image/png",path:"/tmp/signature.png"};done();}},storeUploadedImage:async()=>({photoUrl:"https://blob.example.test/principal-signature.png"}),cleanupNewImage:async()=>{}};
+const signatureBytes=Buffer.from([137,80,78,71,13,10,26,10,0]);
+let storedSignatureFiles=0, storedSignatureArgs=[], signatureStoreFailure=null;
+const uploadTools={imageUpload:{single:()=> (req,_res,done)=>{req.body ||= {reason:"Approved signature replacement"};req.file={buffer:signatureBytes,mimetype:"image/png",path:"/tmp/signature.png"};done();}},storeUploadedImage:async(file,folder,access)=>{storedSignatureFiles++;storedSignatureArgs.push({file,folder,access});if(signatureStoreFailure)throw signatureStoreFailure;return {photoUrl:`https://blob.example.test/principal-signature-${storedSignatureFiles}.png`,blobPathname:`content/principal-signature-${storedSignatureFiles}.png`,access};},cleanupNewImage:async()=>{}};
 const auth = (req,res,next) => { const role=req.get("x-role"); if(!role)return res.status(401).json({error:"Authentication required"}); req.user={role,sub:"admin-1"}; next(); };
 const allow = (...roles) => (req,res,next) => roles.includes(req.user.role) ? next() : res.status(403).json({error:"Forbidden"});
 const permission = key => (req,res,next) => (req.get("x-permission")===key) ? next() : res.status(403).json({error:"Forbidden"});
@@ -23,7 +25,7 @@ const prisma = {
 
 before(async()=>{const app=express();app.use(express.json());registerSchoolSettingsRoutes(app,prisma,auth,allow,permission,uploadTools);server=createServer(app);await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));origin="http://127.0.0.1:"+server.address().port;});
 after(async()=>{if(server)await new Promise(resolve=>server.close(resolve));});
-beforeEach(()=>{state.revision=1;state.config=defaultSchoolSettings();state.audits=[];state.nextConfig=null;});
+beforeEach(()=>{state.revision=1;state.config=defaultSchoolSettings();state.audits=[];state.nextConfig=null;storedSignatureFiles=0;storedSignatureArgs=[];signatureStoreFailure=null;});
 const request=(path,{role="ADMIN",permitted=true,method="GET",body}={})=>fetch(origin+path,{method,headers:{...(role?{"x-role":role}:{}),...(permitted?{"x-permission":"SYSTEM_MANAGE"}:{}),...(body?{"content-type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
 
 test("central settings routes require an authorized Admin",async()=>{
@@ -55,7 +57,7 @@ test("principal settings validate signature assets and upload/removal persist wi
   assert.equal(await validateSettingsSection(prisma,"schoolProfile",profile),null);
   assert.match(await validateSettingsSection(prisma,"schoolProfile",{...profile,principalSignatureUrl:"javascript:alert(1)"}),/Principal signature/);
   const uploaded=await request("/api/admin/settings/profile/principal-signature",{method:"POST",body:{reason:"Approved signature replacement"}});
-  assert.equal(uploaded.status,200); assert.equal(state.config.schoolProfile.principalSignatureUrl,"https://blob.example.test/principal-signature.png");
+  assert.equal(uploaded.status,200); assert.equal(state.config.schoolProfile.principalSignatureUrl,"https://blob.example.test/principal-signature-1.png");
   assert.equal(state.audits.at(-1).section,"schoolProfile");
   const removed=await request("/api/admin/settings/profile/principal-signature/remove",{method:"POST",body:{reason:"Principal departed"}});
   assert.equal(removed.status,200); assert.equal(state.config.schoolProfile.principalSignatureUrl,"");
@@ -79,6 +81,61 @@ test("principal signature upload reports rejected multipart files with explicit 
   } finally { uploadTools.imageUpload.single=originalSingle; }
 });
 
+test("principal signature upload validates image bytes as well as the declared MIME type",async()=>{
+  const originalSingle=uploadTools.imageUpload.single;
+  try {
+    uploadTools.imageUpload.single=()=> (req,_res,done)=>{req.body={reason:"Reject invalid image"};req.file={buffer:Buffer.from("not an image"),mimetype:"image/png",path:"/tmp/not-image.png"};done();};
+    const response=await fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"ADMIN","x-permission":"SYSTEM_MANAGE"},body:new FormData()});
+    assert.equal(response.status,400);
+    assert.match((await response.json()).error,/valid JPG, PNG or WebP/);
+    assert.equal(storedSignatureFiles,0);
+    assert.equal(state.revision,1);
+  } finally { uploadTools.imageUpload.single=originalSingle; }
+});
+
+test("principal signature upload persists once and safely treats a retry as the existing signature",async()=>{
+  const form=new FormData();form.append("image",new Blob([signatureBytes],{type:"image/png"}),"principal.png");form.append("reason","Approved signature upload");
+  const first=await fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"ADMIN","x-permission":"SYSTEM_MANAGE"},body:form});
+  assert.equal(first.status,200);
+  const saved=await first.json();
+  assert.equal(saved.unchanged,false);
+  assert.equal(storedSignatureFiles,1);
+  assert.deepEqual([storedSignatureArgs[0].folder,storedSignatureArgs[0].access],["content","public"]);
+  assert.equal(state.revision,2);
+  assert.match(state.config.schoolProfile.principalSignatureSha256,/^[a-f0-9]{64}$/);
+
+  // Simulate the client losing the successful response, then retrying the same upload.
+  const retryForm=new FormData();retryForm.append("image",new Blob([signatureBytes],{type:"image/png"}),"principal.png");retryForm.append("reason","Retry after response loss");
+  const retry=await fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"ADMIN","x-permission":"SYSTEM_MANAGE"},body:retryForm});
+  assert.equal(retry.status,200);
+  const replay=await retry.json();
+  assert.equal(replay.unchanged,true);
+  assert.equal(replay.settings.principalSignatureUrl,saved.settings.principalSignatureUrl);
+  assert.equal(storedSignatureFiles,1,"same bytes do not create another local/blob asset");
+  assert.equal(state.revision,2,"same bytes do not create another settings version/audit record");
+
+  const refreshed=await (await request("/api/admin/settings")).json();
+  assert.equal(refreshed.settings.schoolProfile.principalSignatureUrl,saved.settings.principalSignatureUrl,"the saved signature is present after loading settings again");
+});
+
+test("principal signature failure returns useful JSON and does not change the saved signature",async()=>{
+  state.config.schoolProfile.principalSignatureUrl="https://blob.example.test/previous.png";
+  signatureStoreFailure=new Error("storage temporarily unavailable");
+  const form=new FormData();form.append("image",new Blob([signatureBytes],{type:"image/png"}),"principal.png");form.append("reason","Replace principal signature");
+  const response=await fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"ADMIN","x-permission":"SYSTEM_MANAGE"},body:form});
+  assert.equal(response.status,500);
+  assert.match((await response.json()).error,/Unable to save the principal signature/);
+  assert.equal(state.config.schoolProfile.principalSignatureUrl,"https://blob.example.test/previous.png");
+  assert.equal(state.revision,1);
+});
+
+test("principal signature authorization is checked before file storage",async()=>{
+  const form=new FormData();form.append("image",new Blob([signatureBytes],{type:"image/png"}),"principal.png");form.append("reason","Unauthorized attempt");
+  const response=await fetch(origin+"/api/admin/settings/profile/principal-signature",{method:"POST",headers:{"x-role":"STAFF","x-permission":"SYSTEM_MANAGE"},body:form});
+  assert.equal(response.status,403);
+  assert.equal(storedSignatureFiles,0);
+});
+
 test("report-sheet templates validate supported fields, layouts and order",async()=>{
   const template=defaultReportSheet();
   assert.equal(await validateSettingsSection(prisma,"reportSheet",template),null);
@@ -89,6 +146,7 @@ test("report-sheet templates validate supported fields, layouts and order",async
 
 test("Admin can save and retrieve central settings with previous and new values in audit history",async()=>{
   state.config.schoolProfile.principalSignatureUrl="https://blob.example.test/existing-signature.png";
+  state.config.schoolProfile.principalSignatureSha256="a".repeat(64);
   const before=structuredClone(state.config.schoolProfile),after={...before,name:"St Joseph's College"};
   const response=await request("/api/admin/settings/schoolProfile",{method:"PUT",body:{reason:"Approved school name update",settings:after}});
   assert.equal(response.status,200);
@@ -98,6 +156,7 @@ test("Admin can save and retrieve central settings with previous and new values 
   assert.deepEqual(state.audits[0].after.schoolProfile,after);
   const fetched=await (await request("/api/admin/settings")).json();
   assert.equal(fetched.settings.schoolProfile.name,after.name);
+  assert.equal(fetched.settings.schoolProfile.principalSignatureSha256,"a".repeat(64),"editing unrelated principal/school details preserves the saved signature fingerprint");
   assert.equal((await request("/api/admin/settings/audit")).status,200);
 });
 

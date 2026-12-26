@@ -56,7 +56,7 @@ async function harness({ blockedBy = null } = {}) {
   });
   const server = createServer(app); await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  for (const subject of state.subjects) state.requirements.push({ id: `requirement-${subject.id}`, classId: "tc1", sessionId: "session-1", subjectId: subject.id, term: "FIRST", departmentId: null, scopeKey: "TC1_FIRST_COMPULSORY" });
+  for (const subject of state.subjects) state.requirements.push({ id: `requirement-${subject.id}`, classId: "tc1", sessionId: "session-1", subjectId: subject.id, term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" });
   return {
     state,
     call: (url = path, { role = "ADMIN", method = "GET", body, query = "?sessionId=session-1" } = {}) => fetch(`${origin}${url}${method === "GET" ? query : ""}`, { method, headers: { "content-type": "application/json", "x-role": role }, ...(body ? { body: JSON.stringify(body) } : {}) }),
@@ -104,7 +104,7 @@ test("change and restoration are scoped to session and subject and retain comple
     assert.equal(h.state.audits[1].previousIsOffered, false);
     assert.equal(h.state.audits[1].newIsOffered, true);
 
-    h.state.requirements.push({ id: "requirement-session-2-subject-1", classId: "tc1", sessionId: "session-2", subjectId: "subject-1", term: "FIRST", departmentId: null, scopeKey: "TC1_FIRST_COMPULSORY" });
+    h.state.requirements.push({ id: "requirement-session-2-subject-1", classId: "tc1", sessionId: "session-2", subjectId: "subject-1", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" });
     const otherSession = await h.call(path, { method: "POST", body: change({ sessionId: "session-2", reason: "Separate destination session", requestId: "b34b71b7-6a2d-47ce-b7e9-41de3c7922e6" }) });
     assert.equal(otherSession.status, 201);
     assert.equal(h.state.availability.length, 2);

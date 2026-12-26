@@ -75,4 +75,6 @@ test("student creation sends the idempotency key and server persists a unique to
   assert.match(server, /Idempotent-Replay/);
   assert.match(schema, /model StudentCreateRequest/);
   assert.match(migration, /UNIQUE INDEX "StudentCreateRequest_actorScope_keyHash_key"/);
+  assert.match(migration, /INDEX "StudentCreateRequest_studentRecordId_idx"/);
+  assert.doesNotMatch(migration, /FOREIGN KEY|REFERENCES/);
 });

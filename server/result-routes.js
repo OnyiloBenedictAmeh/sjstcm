@@ -5,7 +5,7 @@ import jwt from "jsonwebtoken";
 import { inflateRawSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { isTc1Class, TC1_FIRST_TERM_SUBJECTS } from "./technical-curriculum.js";
-import { ensureTc1FirstTermCurriculum, getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
+import { ensureTc1FirstTermCurriculum, filterNotOfferedTc1FirstTermRequirements, getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
 import { registerTc1CurriculumAvailabilityRoutes } from "./tc1-curriculum-availability-routes.js";
 import { loadTermClassResults } from "./term-class-ranking.js";
 import { sortStudentsByName } from "./student-name-order.js";
@@ -135,7 +135,7 @@ async function marksheetRoster(prisma, { classId, sessionId, term }) {
   ]);
   if (!classRow || !session || !period) return null;
   const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId, className: classRow.name, sessionId, term, subjectIds: requirements.map(row => row.subjectId) });
-  const effectiveRequirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+  const effectiveRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRow.name, term, notOfferedSubjectIds });
   const activeEnrollments = enrollments.filter(row => row.student?.status !== "INACTIVE");
   const enrolledIds = new Set(activeEnrollments.map(row => row.id));
   const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId) && !notOfferedSubjectIds.has(row.subjectId));
@@ -694,7 +694,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (!period) return bad(res, "Create the result period before registering required subjects.", 409);
       let requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: classRow.id, sessionId, OR: [{ term: null }, { term }] }, select: { subjectId: true, scopeKey: true, departmentId: true } });
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: classRow.id, className: classRow.name, sessionId, term, subjectIds: requirements.map(row => row.subjectId) });
-      requirements = requirements.filter(row => row.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(row.subjectId));
+      requirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRow.name, term, notOfferedSubjectIds });
       if (!requirements.length) return bad(res, "No required subjects are configured for this class and term.", 409);
       const enrollments = await prisma.enrollment.findMany({ where: { classId: classRow.id, sessionId, status: "ENROLLED" }, select: { id: true, studentId: true, student: { select: { status: true } }, departmentAssignments: { where: { term }, select: { departmentId: true } } } });
       const outcome = await serializable(prisma, async tx => {
@@ -1046,7 +1046,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         const classRecord = await tx.class.findUnique({ where: { id: req.params.classId }, select: { id: true, name: true } });
         if (!classRecord) return { missingClass: true };
         const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(tx, { classId: classRecord.id, className: classRecord.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
-        requirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+        requirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRecord.name, term: period.term, notOfferedSubjectIds });
         if (!requirements.length) return { unconfigured: true };
         const enrollments = await tx.enrollment.findMany({ where: { classId: req.params.classId, sessionId: period.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true } });
         const missing = [];

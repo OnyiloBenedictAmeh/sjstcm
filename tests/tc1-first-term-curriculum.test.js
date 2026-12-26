@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ensureTc1FirstTermCurriculum } from "../server/tc1-first-term-curriculum.js";
+import { ensureTc1FirstTermCurriculum, filterNotOfferedTc1FirstTermRequirements } from "../server/tc1-first-term-curriculum.js";
 import { TC1_FIRST_TERM_CATALOGUE_ALIASES, TC1_FIRST_TERM_SUBJECTS } from "../server/technical-curriculum.js";
 
 function makeDb({ sessions = [{ id: "s1" }, { id: "s2" }], classes = [{ id: "tc1", name: "TC1" }], subjects = TC1_FIRST_TERM_SUBJECTS.map((name, index) => ({ id: `subject-${index + 1}`, name: TC1_FIRST_TERM_CATALOGUE_ALIASES[name] || name, isActive: true })) } = {}) {
@@ -33,7 +33,7 @@ test("all 23 approved subjects are added for every existing session and retries 
   }
   assert.equal(state.requirements.length, 46);
   assert.deepEqual(new Set(state.requirements.map(row => row.sessionId)), new Set(["s1", "s2"]));
-  assert.ok(state.requirements.every(row => row.term === "FIRST" && row.departmentId === null && row.scopeKey === "TC1_FIRST_COMPULSORY"));
+  assert.ok(state.requirements.every(row => row.term === "FIRST" && row.departmentId === null && row.scopeKey === "FIRST:COMMON"));
   for (const session of state.sessions) assert.equal(state.requirements.filter(row => row.sessionId === session.id).length, 23);
   assert.deepEqual(state.registrations, [{ id: "registration-before" }]);
   assert.deepEqual(state.scores, [{ id: "score-before" }]);
@@ -41,6 +41,20 @@ test("all 23 approved subjects are added for every existing session and retries 
   assert.deepEqual(state.payments, [{ id: "payment-before" }]);
   assert.deepEqual(state.accounts, [{ id: "account-before" }]);
   assert.deepEqual(state.students, [{ id: "student-before" }]);
+});
+
+test("Not Offered filtering uses TC1, selected First Term, and null-department context", () => {
+  const notOfferedSubjectIds = new Set(["common", "legacy-common", "department"]);
+  const requirements = [
+    { subjectId: "common", term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" },
+    { subjectId: "legacy-common", term: null, departmentId: null, scopeKey: "LEGACY" },
+    { subjectId: "department", term: "FIRST", departmentId: "building", scopeKey: "FIRST:DEPARTMENT:building" },
+    { subjectId: "later", term: "SECOND", departmentId: null, scopeKey: "SECOND:COMMON" }
+  ];
+  const filtered = filterNotOfferedTc1FirstTermRequirements(requirements, { className: "TC1", term: "FIRST", notOfferedSubjectIds });
+  assert.deepEqual(filtered.map(row => row.subjectId), ["department", "later"]);
+  assert.deepEqual(filterNotOfferedTc1FirstTermRequirements(requirements, { className: "TC2", term: "FIRST", notOfferedSubjectIds }).map(row => row.subjectId), requirements.map(row => row.subjectId));
+  assert.deepEqual(filterNotOfferedTc1FirstTermRequirements(requirements, { className: "TC1", term: "SECOND", notOfferedSubjectIds }).map(row => row.subjectId), requirements.map(row => row.subjectId));
 });
 
 test("missing and ambiguous active subject matches fail before creating any requirement", async () => {

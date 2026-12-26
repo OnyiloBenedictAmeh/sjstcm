@@ -1,5 +1,18 @@
 import { isTc1Class, mapExactSubjects } from "./technical-curriculum.js";
 
+export function isTc1FirstTermCommonRequirement(requirement, { className, term }) {
+  return isTc1Class(className)
+    && term === "FIRST"
+    && requirement?.departmentId == null
+    && (requirement?.term == null || requirement.term === "FIRST");
+}
+
+export function filterNotOfferedTc1FirstTermRequirements(requirements, context) {
+  const notOfferedSubjectIds = context?.notOfferedSubjectIds || new Set();
+  return requirements.filter(requirement => !isTc1FirstTermCommonRequirement(requirement, context)
+    || !notOfferedSubjectIds.has(requirement.subjectId));
+}
+
 export class Tc1CurriculumConfigurationError extends Error {
   constructor(message, details = {}) {
     super(message);
@@ -55,7 +68,7 @@ export async function ensureTc1FirstTermCurriculum(tx, sessionId) {
         subjectId: subject.id,
         term: "FIRST",
         departmentId: null,
-        scopeKey: "TC1_FIRST_COMPULSORY"
+        scopeKey: "FIRST:COMMON"
       }
     });
     existingCommon.add(subject.id);

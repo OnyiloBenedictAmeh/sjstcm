@@ -1,5 +1,5 @@
 import { competitionPosition } from "./annual-report.js";
-import { getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
+import { filterNotOfferedTc1FirstTermRequirements, getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
 import { sortStudentsByName } from "./student-name-order.js";
 
 const completeCA = result =>
@@ -45,7 +45,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
   if (!classRecord) return null;
 
   const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId, className: classRecord.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
-  const effectiveRequirements = requirements.filter(requirement => requirement.scopeKey !== "TC1_FIRST_COMPULSORY" || !notOfferedSubjectIds.has(requirement.subjectId));
+  const effectiveRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRecord.name, term: period.term, notOfferedSubjectIds });
 
   const enrolledIds = new Set(enrollments.map(row => row.id));
   const validRegistrations = registrations.filter(row => enrolledIds.has(row.enrollmentId) && !notOfferedSubjectIds.has(row.subjectId));

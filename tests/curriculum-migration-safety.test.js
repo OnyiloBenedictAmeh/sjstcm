@@ -33,6 +33,8 @@ test("TC1 requirements reuse all approved catalogue entries and safe aliases", a
   assert.match(sql, /upper\(replace\("name", ' ', ''\)\) = 'TC1'/);
   assert.match(sql, /existing\."term" IS NULL OR existing\."term" = 'FIRST'/);
   assert.match(sql, /subject\."isActive" = TRUE/);
+  assert.match(sql, /'FIRST:COMMON', CURRENT_TIMESTAMP/);
+  assert.doesNotMatch(sql, /TC1_FIRST_COMPULSORY/);
   assert.doesNotMatch(sql, /INSERT INTO "(StudentSubjectResult|StudentSubjectRegistration|Result)"/i);
   assert.doesNotMatch(sql, /INSERT INTO "Subject"/i);
 });
