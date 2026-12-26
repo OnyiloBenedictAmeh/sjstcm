@@ -31,7 +31,7 @@ import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEma
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
-import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches } from "./student-name-matching.js";
+import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches, studentNameContainsNullByte } from "./student-name-matching.js";
 import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
 import { sortStudentsByDepartment, studentEnrollmentFilters } from "./student-list-organization.js";
 
@@ -1838,6 +1838,11 @@ app.post(
               "First name and last name are required."
           });
 
+        }
+
+        if (studentNameContainsNullByte({ firstName, middleName, lastName })) {
+          deleteUploadedFile(req.file?.path);
+          return res.status(400).json({ error: "Names cannot contain null characters." });
         }
 
         if (Boolean(classId) !== Boolean(sessionId)) {

@@ -1,5 +1,8 @@
 export const normalizeStudentNamePart = value => (typeof value === "string" ? value : "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en");
-export const normalizeStudentName = student => [student?.firstName, student?.middleName, student?.lastName].map(normalizeStudentNamePart).join("\u0000");
+// JSON encoding keeps the component boundaries unambiguous without placing a
+// PostgreSQL-invalid zero byte in the advisory-lock parameter.
+export const normalizeStudentName = student => JSON.stringify([student?.firstName, student?.middleName, student?.lastName].map(normalizeStudentNamePart));
+export const studentNameContainsNullByte = student => [student?.firstName, student?.middleName, student?.lastName].some(value => typeof value === "string" && value.includes("\u0000"));
 export const findExactStudentNameMatches = (students, candidate) => {
   const key = normalizeStudentName(candidate);
   if (!normalizeStudentNamePart(candidate?.firstName) || !normalizeStudentNamePart(candidate?.lastName)) return [];

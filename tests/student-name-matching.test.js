@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { duplicateOverrideIsRecorded, findExactStudentNameMatches, normalizeStudentName } from "../server/student-name-matching.js";
+import { duplicateOverrideIsRecorded, findExactStudentNameMatches, lockAndFindStudentNameMatches, normalizeStudentName, studentNameContainsNullByte } from "../server/student-name-matching.js";
 
 const profile = (studentId, firstName, middleName, lastName, className) => ({ studentId, firstName, middleName, lastName, enrollments: [{ class: { name: className }, session: { name: "2026/2027" } }] });
 
@@ -22,4 +22,65 @@ test("an exact-name match proceeds only with a recorded Admin override reason", 
   assert.equal(duplicateOverrideIsRecorded(matches, ""), false);
   assert.equal(duplicateOverrideIsRecorded(matches, "Separate student, verified identity"), true);
   assert.equal(duplicateOverrideIsRecorded([], ""), true);
+});
+
+test("advisory lock key uses normalized, PostgreSQL-safe name data", async () => {
+  let lockParameter;
+  const tx = {
+    async $queryRaw(strings, ...values) {
+      assert.match(strings.join("?"), /pg_advisory_xact_lock\(hashtextextended\(\?, 0\)\)/);
+      lockParameter = values[0];
+      return [];
+    },
+    student: { async findMany() { return [profile("SJ-1", "Ada", "Grace", "Okafor", "JSS 1")]; } }
+  };
+  const matches = await lockAndFindStudentNameMatches(tx, { firstName: " ADA ", middleName: " Grace  ", lastName: "OKAFOR" });
+  assert.equal(typeof lockParameter, "string");
+  assert.equal(lockParameter.includes("\u0000"), false);
+  assert.deepEqual(matches.map(row => row.studentId), ["SJ-1"]);
+  assert.deepEqual(JSON.parse(lockParameter), ["ada", "grace", "okafor"]);
+});
+
+test("null-byte names are rejected before they can reach a database parameter", () => {
+  assert.equal(studentNameContainsNullByte({ firstName: "Ada\u0000Grace", lastName: "Okafor" }), true);
+  assert.equal(studentNameContainsNullByte({ firstName: "Ada", middleName: "Grace", lastName: "Okafor" }), false);
+});
+
+test("concurrent exact-name creation serializes on the normalized advisory lock", async () => {
+  const students = [];
+  const tails = new Map();
+  const makeTx = () => {
+    let releaseLock;
+    return {
+      async $queryRaw(_strings, key) {
+        const previous = tails.get(key) || Promise.resolve();
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        tails.set(key, previous.then(() => held));
+        await previous;
+        releaseLock = release;
+        return [];
+      },
+      student: {
+        async findMany() { return students.slice(); },
+        async create({ data }) { const created = { ...data, studentId: `SJ-${students.length + 1}` }; students.push(created); return created; }
+      },
+      release() { releaseLock?.(); }
+    };
+  };
+  const admit = async candidate => {
+    const tx = makeTx();
+    try {
+      const matches = await lockAndFindStudentNameMatches(tx, candidate);
+      if (matches.length) return "duplicate";
+      await tx.student.create({ data: candidate });
+      return "created";
+    } finally { tx.release(); }
+  };
+  const results = await Promise.all([
+    admit({ firstName: "Mina", middleName: "", lastName: "Bello" }),
+    admit({ firstName: " mina ", middleName: "", lastName: "BELLO" })
+  ]);
+  assert.deepEqual(results.sort(), ["created", "duplicate"]);
+  assert.equal(students.length, 1);
 });
