@@ -138,7 +138,7 @@
 
 /* Institutional homepage layout */
 .home-hero-slide { min-height: clamp(500px, 51vw, 650px); }
-.home-hero-copy { width: min(62%, 850px); padding-block: clamp(52px, 7vw, 90px); background: linear-gradient(90deg, rgb(255 255 255 / 94%) 0%, rgb(255 255 255 / 84%) 68%, transparent 100%); }
+.home-hero-copy { width: min(62%, 850px); padding-block: clamp(52px, 7vw, 90px); background: linear-gradient(90deg, rgb(255 255 255 / 86%) 0%, rgb(255 255 255 / 76%) 68%, transparent 100%); }
 .home-hero-copy p { color: #334155; line-height: 1.75; }
 .section-heading { align-items: end; gap: 24px; margin-bottom: 28px; }
 .section-heading h2, .home-overview h2, .home-alumni h2 { max-width: 760px; text-wrap: balance; }
