@@ -45,8 +45,9 @@ export function resolveEnrollmentDepartmentArm(assignments = []) {
   return { arm: mapped[0], error: null };
 }
 
-export function buildArmBackfillPreview(records, { sessionName = "2026/2027" } = {}) {
+export function buildArmBackfillPreview(records, { sessionName = "2026/2027", knownStudentIds = null } = {}) {
   const byId = new Map();
+  const knownStudents = knownStudentIds == null ? null : new Set(knownStudentIds.map(value => String(value).toUpperCase()));
   for (const row of records || []) {
     const key = String(row.student?.studentId || row.studentId || "").toUpperCase();
     if (!byId.has(key)) byId.set(key, []);
@@ -71,7 +72,9 @@ export function buildArmBackfillPreview(records, { sessionName = "2026/2027" } =
   }
   const issues = [];
   for (const item of expected) {
-    if (!item.matches.length && item.allMatches.length) issues.push({ studentId: item.studentId, issue: "WRONG_SESSION", actual: item.allMatches.map(row => row.session?.name || row.sessionName) });
+    const studentExists = knownStudents == null || knownStudents.has(item.studentId);
+    if (!studentExists) issues.push({ studentId: item.studentId, issue: "MISSING_STUDENT" });
+    else if (!item.matches.length && item.allMatches.length) issues.push({ studentId: item.studentId, issue: "WRONG_SESSION", actual: item.allMatches.map(row => row.session?.name || row.sessionName) });
     else if (!item.matches.length) issues.push({ studentId: item.studentId, issue: "MISSING_ENROLLMENT" });
     const studentRecords = new Set(item.allMatches.map(row => row.student?.id || row.studentRecordId).filter(Boolean));
     if (studentRecords.size > 1) issues.push({ studentId: item.studentId, issue: "DUPLICATE_STUDENT_ID", count: studentRecords.size });
@@ -79,6 +82,7 @@ export function buildArmBackfillPreview(records, { sessionName = "2026/2027" } =
     const row = item.row;
     if (row && technicalClassKey(row.class) !== item.range.className) issues.push({ studentId: item.studentId, issue: "WRONG_CLASS", actual: row.class, expected: item.range.className });
     if (row && !row.sessionIsCurrent) issues.push({ studentId: item.studentId, issue: "SESSION_NOT_CURRENT", session: row.session });
+    if (row && item.enrollment.studentStatus && item.enrollment.studentStatus !== "ACTIVE") issues.push({ studentId: item.studentId, issue: "INACTIVE_STUDENT", actual: item.enrollment.studentStatus });
     if (row && !["ENROLLED", "PROMOTED"].includes(item.enrollment.status)) issues.push({ studentId: item.studentId, issue: "INACTIVE_ENROLLMENT", actual: item.enrollment.status });
     if (row && row.existingArm != null && row.existingArm !== item.range.arm) issues.push({ studentId: item.studentId, issue: "EXISTING_ARM_CONFLICT", actual: row.existingArm, proposed: item.range.arm });
   }

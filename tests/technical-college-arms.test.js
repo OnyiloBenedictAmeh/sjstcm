@@ -61,3 +61,10 @@ test("backfill preview flags duplicate permanent IDs across student records", ()
   assert.ok(preview.issues.some(issue => issue.studentId === "SJSTCM/0073" && issue.issue === "DUPLICATE_STUDENT_ID"));
   assert.ok(preview.issues.some(issue => issue.studentId === "SJSTCM/0073" && issue.issue === "DUPLICATE_ENROLLMENT"));
 });
+
+test("backfill preview distinguishes missing students and inactive student profiles", () => {
+  const missing = buildArmBackfillPreview([], { knownStudentIds: [] });
+  assert.equal(missing.issues[0].issue, "MISSING_STUDENT");
+  const inactive = buildArmBackfillPreview([{ ...enrollment("SJSTCM/0073", "TC1"), studentRecordId: "student-one", studentStatus: "INACTIVE" }], { knownStudentIds: ["SJSTCM/0073"] });
+  assert.ok(inactive.issues.some(issue => issue.issue === "INACTIVE_STUDENT"));
+});
