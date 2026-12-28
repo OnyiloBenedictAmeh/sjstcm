@@ -1,5 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "express",
+  "functions": {
+    "server.js": {
+      "includeFiles": "node_modules/@vercel/blob/dist/**"
+    }
+  },
   "buildCommand": "npm run prisma:generate"
 }
