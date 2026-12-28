@@ -11,7 +11,7 @@ const requestId = "d54b71b7-6a2d-47ce-b7e9-41de3c7922e6";
 async function harness({ blockedBy = null } = {}) {
   const state = {
     subjects: TC1_FIRST_TERM_SUBJECTS.map((name, index) => ({ id: `subject-${index + 1}`, name: TC1_FIRST_TERM_CATALOGUE_ALIASES[name] || name, isActive: true })),
-    requirements: [], availability: [], audits: [], blockedBy
+    requirements: [], availability: [], audits: [], registrations: [], scores: [], submissions: [], assignments: [], enrollments: [{ id: "enroll-1" }, { id: "enroll-2" }], publication: null, blockedBy
   };
   const matches = (row, where) => Object.entries(where || {}).every(([key, value]) => {
     if (key === "subjectId" && value?.in) return value.in.includes(row.subjectId);
@@ -41,10 +41,13 @@ async function harness({ blockedBy = null } = {}) {
       findUnique: async ({ where }) => state.audits.find(row => matches(row, where)) || null,
       create: async ({ data }) => { const row = { id: `audit-${state.audits.length + 1}`, createdAt: new Date("2026-12-24T12:00:00Z"), ...data }; state.audits.push(row); return structuredClone(row); }
     },
-    studentSubjectRegistration: { findFirst: async () => state.blockedBy === "registration" ? { id: "registration" } : null },
-    studentSubjectResult: { findFirst: async () => state.blockedBy === "result" ? { id: "result" } : null },
-    resultSubmission: { findFirst: async () => state.blockedBy === "submission" ? { id: "submission", status: "SUBMITTED" } : null },
-    classResultPublication: { findFirst: async () => state.blockedBy === "publication" ? { id: "publication" } : null }
+    studentSubjectRegistration: { findFirst: async () => state.blockedBy === "registration" ? { id: "registration" } : null, findMany: async () => structuredClone(state.registrations) },
+    studentSubjectResult: { findFirst: async () => state.blockedBy === "result" ? { id: "result" } : null, findMany: async () => structuredClone(state.scores) },
+    resultSubmission: { findFirst: async () => state.blockedBy === "submission" ? { id: "submission", status: "SUBMITTED" } : null, findMany: async () => structuredClone(state.submissions) },
+    resultPeriod: { findFirst: async () => ({ id: "period-1" }) },
+    classResultPublication: { findFirst: async () => state.blockedBy === "publication" ? { id: "publication" } : structuredClone(state.publication) },
+    teachingAssignment: { findMany: async () => structuredClone(state.assignments) },
+    enrollment: { findMany: async () => structuredClone(state.enrollments) }
   };
   const app = express(); app.use(express.json());
   const admin = [(req, res, next) => req.user.role === "ADMIN" ? next() : res.sendStatus(403)];
@@ -64,6 +67,31 @@ async function harness({ blockedBy = null } = {}) {
   };
 }
 
+test("availability list contains all 23 subjects and distinguishes unreviewed from score activity", async () => {
+  const h = await harness();
+  try {
+    h.state.registrations.push({ subjectId: "subject-1", enrollmentId: "enroll-1" });
+    h.state.assignments.push({ subjectId: "subject-1" });
+    h.state.scores.push({ subjectId: "subject-1", enrollmentId: "enroll-1", ca1Score: 7, ca2Score: null, ca3Score: null, ca4Score: null, caScore: null, examScore: null });
+    h.state.submissions.push({ subjectId: "subject-1", status: "DRAFT" });
+    h.state.publication = { id: "publication-1" };
+    const data = await h.call().then(response => response.json());
+    assert.equal(data.subjects.length, 23);
+    assert.equal(data.subjects[0].availabilityStatus, "NOT_REVIEWED");
+    assert.equal(data.subjects[0].isOffered, true, "unreviewed subjects retain existing offered behavior");
+    assert.equal(data.subjects[0].scoreEntryIncluded, true);
+    assert.equal(data.subjects[0].marksheetIncluded, true);
+    assert.equal(data.subjects[0].studentsWithScores, 1);
+    assert.equal(data.subjects[0].scoreEntryActivity, "INCOMPLETE");
+    assert.equal(data.subjects[0].expectedStudentCount, 1);
+    assert.equal(data.subjects[0].submissionStatus, "DRAFT");
+    assert.equal(data.subjects[0].resultsPublished, true);
+    assert.equal(data.subjects[1].availabilityStatus, "NOT_REVIEWED");
+    assert.equal(data.subjects[1].studentsWithScores, 0);
+    assert.equal(data.subjects[1].scoreEntryActivity, "NO_SUBJECT_REGISTRATIONS");
+  } finally { await h.close(); }
+});
+
 const change = (overrides = {}) => ({ sessionId: "session-1", subjectId: "subject-1", isOffered: false, reason: "Subject will not be taught this term", requestId, ...overrides });
 
 test("availability changes require Admin access, a valid state, and a meaningful reason", async () => {
@@ -73,6 +101,19 @@ test("availability changes require Admin access, a valid state, and a meaningful
     assert.equal((await h.call(path, { method: "POST", body: change({ reason: "short" }) })).status, 400);
     assert.equal((await h.call(path, { method: "POST", body: change({ isOffered: "false" }) })).status, 400);
     assert.equal(h.state.audits.length, 0);
+  } finally { await h.close(); }
+});
+
+test("an administrator can confirm Offered and record a first-review audit", async () => {
+  const h = await harness();
+  try {
+    const response = await h.call(path, { method: "POST", body: change({ isOffered: true, reason: "Confirmed as offered for First Term" }) });
+    assert.equal(response.status, 201);
+    assert.equal(h.state.availability.length, 1);
+    assert.equal(h.state.availability[0].isOffered, true);
+    assert.equal(h.state.audits.length, 1);
+    const list = await h.call().then(result => result.json());
+    assert.equal(list.subjects[0].availabilityStatus, "OFFERED");
   } finally { await h.close(); }
 });
 

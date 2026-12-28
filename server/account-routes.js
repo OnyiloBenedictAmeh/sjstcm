@@ -38,6 +38,17 @@ export function registerAccountRoutes(app, prisma, auth, requirePermission, opti
   const manageStaff = [auth, requirePermission("STAFF_MANAGE")];
   const manageStudents = [auth, requirePermission("STUDENTS_MANAGE")];
 
+  app.post("/api/auth/renew", auth, async (req, res) => {
+    if (!sign) return res.status(501).json({ error: "Session renewal is unavailable. Sign in again." });
+    try {
+      const user = await prisma.user.findUnique({ where: { id: req.user.sub } });
+      if (!user || user.isActive === false || (user.sessionVersion ?? 0) !== (req.user.sessionVersion ?? 0)) return res.status(401).json({ error: "Your session has expired or was revoked. Sign in again." });
+      if (user.mustChangePassword) return res.status(403).json({ error: "Change your temporary password before continuing.", code: "PASSWORD_CHANGE_REQUIRED" });
+      res.cookie("school_token", sign(user), COOKIE_OPTIONS);
+      return res.json({ ok: true, sessionExpiresAt: Date.now() + COOKIE_OPTIONS.maxAge });
+    } catch (error) { return failure(res, error, "SESSION RENEWAL ERROR"); }
+  });
+
   app.post("/api/auth/change-password", auth, async (req, res) => {
     const currentPassword = req.body?.currentPassword;
     const newPassword = req.body?.newPassword;

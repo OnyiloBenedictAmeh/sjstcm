@@ -22,7 +22,7 @@ export function isTechnicalCollegeClass(classRecord) {
  * Subjects are complete only when every applicable registered subject has a
  * present, complete approved score. Incomplete and absent results never rank.
  */
-export async function loadTermClassResults(prisma, { periodId, classId }) {
+export async function loadTermClassResults(prisma, { periodId, classId, arm = null }) {
   const period = await prisma.resultPeriod.findUnique({ where: { id: periodId }, include: { session: true } });
   if (!period) return null;
 
@@ -30,7 +30,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
     prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId } }),
     prisma.class.findUnique({ where: { id: classId } }),
     prisma.enrollment.findMany({
-      where: { classId, sessionId: period.sessionId, status: { not: "WITHDRAWN" } },
+      where: { classId, sessionId: period.sessionId, status: { not: "WITHDRAWN" }, ...(arm ? { arm } : {}) },
       include: {
         student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, photoUrl: true } },
         departmentAssignments: { where: { term: period.term }, include: { department: { select: { id: true, name: true } } } }
@@ -117,6 +117,7 @@ export async function loadTermClassResults(prisma, { periodId, classId }) {
     const totalMarks = complete ? rows.reduce((sum, row) => sum + row.totalScore, 0) : null;
     return {
       enrollmentId: enrollment.id,
+      arm: enrollment.arm || null,
       ...enrollment.student,
       department,
       departmentId,

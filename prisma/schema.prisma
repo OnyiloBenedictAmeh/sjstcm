@@ -29,6 +29,11 @@ enum EnrollmentStatus {
   WITHDRAWN
 }
 
+enum TechnicalCollegeArm {
+  A
+  B
+}
+
 enum PendingStudentStatus {
   PENDING
   APPROVED
@@ -193,6 +198,7 @@ model User {
   marksheetImports MarksheetImport[]
   studentProfileAudits StudentProfileAudit[] @relation("StudentProfileAuditActor")
   studentArchiveAudits StudentArchiveAudit[] @relation("StudentArchiveAuditActor")
+  enrollmentArmAudits EnrollmentArmAudit[] @relation("EnrollmentArmAuditActor")
   studentDuplicateOverrideAudits StudentDuplicateOverrideAudit[] @relation("StudentDuplicateOverrideActor")
   studentArchivesCreated StudentArchive[] @relation("StudentArchiveCreator")
   studentArchivesRestored StudentArchive[] @relation("StudentArchiveRestorer")
@@ -379,6 +385,7 @@ model Enrollment {
   classId     String
   sessionId   String
   status      EnrollmentStatus @default(ENROLLED)
+  arm         TechnicalCollegeArm?
   student     Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
   class       Class            @relation(fields: [classId], references: [id])
   session     Session          @relation(fields: [sessionId], references: [id])
@@ -392,6 +399,22 @@ model Enrollment {
   subjectRegistrations StudentSubjectRegistration[] @relation("SubjectRegistrationEnrollment")
   continuationFrom StudentContinuation[] @relation("StudentContinuationSource")
   continuationTo StudentContinuation? @relation("StudentContinuationDestination")
+  armAuditHistory EnrollmentArmAudit[]
+}
+
+model EnrollmentArmAudit {
+  id               String   @id @default(cuid())
+  enrollmentId     String
+  previousArm      TechnicalCollegeArm?
+  newArm           TechnicalCollegeArm?
+  actorUserId      String
+  reason           String
+  createdAt        DateTime @default(now())
+  enrollment       Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  actor            User @relation("EnrollmentArmAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([enrollmentId, createdAt])
+  @@index([actorUserId, createdAt])
 }
 
 model StudentDepartmentAssignment {

@@ -33,6 +33,7 @@ import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-
 import { assignNextStudentId } from "./student-id.js";
 import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches, studentNameContainsNullByte } from "./student-name-matching.js";
 import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
+import { resolveEnrollmentDepartmentArm, technicalClassKey, validateEnrollmentArm } from "./technical-college-arms.js";
 import { sortStudentsByDepartment, studentEnrollmentFilters } from "./student-list-organization.js";
 
 
@@ -903,7 +904,7 @@ app.get(
         ? permissionCatalog.map(([key]) => key)
         : await getCurrentPermissions(user.id);
 
-      res.json({ ...user, permissions });
+      res.json({ ...user, permissions, sessionExpiresAt: req.user.sessionExpiresAt });
 
 
     } catch (error) {
@@ -1732,7 +1733,7 @@ app.get(
             enrollments: {
               where: Object.keys(enrollmentWhere).length ? enrollmentWhere : undefined,
               select: {
-                id: true, status: true, class: { select: { id: true, name: true } },
+                id: true, status: true, arm: true, class: { select: { id: true, name: true } },
                 departmentAssignments: { where: { term: "FIRST" }, select: { departmentId: true, department: { select: { name: true } } } },
                 session: { select: { id: true, name: true, isCurrent: true } }
               },
@@ -1813,10 +1814,12 @@ app.post(
           sessionId,
           departmentId,
           departmentTerm,
+          arm: requestedArm,
           provisionPortalAccount,
           duplicateOverrideReason,
           duplicateOverrideConfirmed
         } = req.body;
+        const arm = typeof requestedArm === "string" && requestedArm.trim() ? requestedArm.trim().toUpperCase() : null;
 
 
         // ------------------------------------------------------
@@ -1851,11 +1854,19 @@ app.post(
         }
 
         let initialEnrollmentClass = null;
+        let initialEnrollmentArm = null;
         if (classId && sessionId) {
           initialEnrollmentClass = await prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } });
           if (!initialEnrollmentClass) { deleteUploadedFile(req.file?.path); return res.status(404).json({ error: "The selected class was not found." }); }
+          const armError = validateEnrollmentArm(initialEnrollmentClass.name, arm);
+          if (armError) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: armError }); }
           const departmentChoice = await validateDepartmentChoice(prisma, { className: initialEnrollmentClass.name, term: departmentTerm || "FIRST", departmentId: typeof departmentId === "string" ? departmentId.trim() : "" });
           if (departmentChoice.error) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: departmentChoice.error }); }
+          if (["TC1", "TC2"].includes(technicalClassKey(initialEnrollmentClass.name)) && (departmentChoice.department || arm)) {
+            const derivedArm = resolveEnrollmentDepartmentArm(departmentChoice.department ? [departmentChoice.department.name] : []);
+            if (derivedArm.error || (arm && derivedArm.arm !== arm)) { deleteUploadedFile(req.file?.path); return res.status(409).json({ error: derivedArm.error || `The selected department requires Arm ${derivedArm.arm}.` }); }
+            initialEnrollmentArm = derivedArm.arm;
+          }
         } else if (departmentId) { deleteUploadedFile(req.file?.path); return res.status(400).json({ error: "A department requires an initial Technical College enrollment." }); }
 
         if (provisionPortalAccount != null && !["true", "false", true, false].includes(provisionPortalAccount)) {
@@ -2068,11 +2079,13 @@ app.post(
                     sessionId,
 
                     status:
-                      "ENROLLED"
+                      "ENROLLED",
+                    arm: initialEnrollmentArm
 
                   }
 
                 });
+                if (initialEnrollmentArm) await tx.enrollmentArmAudit.create({ data: { enrollmentId: enrollment.id, previousArm: null, newArm: initialEnrollmentArm, actorUserId: req.user.sub, reason: "Arm derived from enrollment department." } });
                 if (departmentId) await saveEnrollmentDepartment(tx, { enrollmentId: enrollment.id, term: departmentTerm || "FIRST", departmentId: String(departmentId).trim(), actorUserId: req.user.sub });
 
               }

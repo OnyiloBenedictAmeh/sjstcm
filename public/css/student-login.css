@@ -101,7 +101,7 @@
 
 .student-login-form label {
   color: #263f59;
-  font-size: .86rem;
+  font-size: .9rem;
   font-weight: 700;
 }
 
@@ -191,7 +191,7 @@
   .student-login-panel-heading h2 { font-size: 1.65rem; letter-spacing: -.025em; }
   .student-login-panel-heading p { display: none; }
   .student-login-form { gap: 16px; }
-  .student-login-form label { font-size: .7rem; letter-spacing: .12em; text-transform: uppercase; }
+  .student-login-form label { font-size: .78rem; letter-spacing: .09em; text-transform: uppercase; }
   .student-login-form input { min-height: 54px; border-color: #8d9db1; border-radius: 12px; background: #fff; }
   .student-login-form .button { min-height: 53px; border-radius: 999px; background: #0057b8; letter-spacing: .1em; text-transform: uppercase; }
   .student-login-links { justify-content: flex-start; flex-wrap: wrap; margin-top: 24px; padding-top: 20px; }

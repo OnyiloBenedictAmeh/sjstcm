@@ -4,7 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { registerMainAdminRoutes } from "../server/main-admin-routes.js";
 
-const state = { students: [], classes: [], sessions: [], departments: [], enrollments: [], departmentAssignments: [], continuations: [], academicRecords: [], failContinuation: false };
+const state = { students: [], classes: [], sessions: [], departments: [], enrollments: [], armAudits: [], departmentAssignments: [], continuations: [], academicRecords: [], failContinuation: false };
 let server, origin;
 const student = { id: "student-1", studentId: "SJ-001", firstName: "Ada", middleName: "Grace", lastName: "Okafor", status: "ACTIVE", userId: "portal-user" };
 const matches = (row, where = {}) => Object.entries(where).every(([key, expected]) => {
@@ -34,6 +34,9 @@ const prisma = {
       state.enrollments.push(row); return structuredClone(row);
     }
   },
+  enrollmentArmAudit: {
+    create: async ({ data }) => { const row = { id: `arm-audit-${state.armAudits.length + 1}`, ...data }; state.armAudits.push(row); return structuredClone(row); }
+  },
   studentDepartmentAssignment: {
     findUnique: async ({ where }) => structuredClone(state.departmentAssignments.find(row => row.enrollmentId === where.enrollmentId_term.enrollmentId && row.term === where.enrollmentId_term.term) || null),
     create: async ({ data }) => { const row = { id: `department-assignment-${state.departmentAssignments.length + 1}`, ...data }; state.departmentAssignments.push(row); return structuredClone(row); }
@@ -48,9 +51,9 @@ const prisma = {
   },
   $queryRaw: async () => [],
   $transaction: async callback => {
-    const snapshot = structuredClone({ enrollments: state.enrollments, departmentAssignments: state.departmentAssignments, continuations: state.continuations });
+    const snapshot = structuredClone({ enrollments: state.enrollments, armAudits: state.armAudits, departmentAssignments: state.departmentAssignments, continuations: state.continuations });
     try { return await callback(prisma); }
-    catch (error) { state.enrollments = snapshot.enrollments; state.departmentAssignments = snapshot.departmentAssignments; state.continuations = snapshot.continuations; throw error; }
+    catch (error) { state.enrollments = snapshot.enrollments; state.armAudits = snapshot.armAudits; state.departmentAssignments = snapshot.departmentAssignments; state.continuations = snapshot.continuations; throw error; }
   }
 };
 const auth = (req, res, next) => {
@@ -73,7 +76,7 @@ beforeEach(() => {
   state.sessions = [{ id: "session-1", name: "2025/2026", startDate: new Date("2025-09-01") }, { id: "session-2", name: "2026/2027", startDate: new Date("2026-09-01") }];
   state.departments = [{ id: "building", name: "Building Department" }, { id: "computer", name: "Computer Department" }];
   state.enrollments = [{ id: "source-enrollment", studentId: student.id, classId: "jss3", sessionId: "session-1", status: "COMPLETED", createdAt: new Date("2026-06-01") }];
-  state.departmentAssignments = []; state.continuations = []; state.academicRecords = [{ id: "old-result", studentId: student.id, totalScore: 88 }]; state.failContinuation = false;
+  state.departmentAssignments = []; state.armAudits = []; state.continuations = []; state.academicRecords = [{ id: "old-result", studentId: student.id, totalScore: 88 }]; state.failContinuation = false;
 });
 const call = (path, role = "ADMIN", body, actor = "admin-1", permission = true) => fetch(origin + path, { method: body ? "POST" : "GET", headers: { "x-role": role, "x-actor": actor, ...(permission ? { "x-permission": "yes" } : {}), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
 const valid = { studentId: student.id, sessionId: "session-2", departmentId: "building", transitionDate: "2026-09-01", reason: "Approved JSS3 to TC1 continuation" };
@@ -88,6 +91,7 @@ test("Admin continues the existing JSS3 student into TC1 and preserves profile, 
   assert.equal(result.continuation.departmentId, "building");
   assert.equal(result.continuation.reason, valid.reason);
   assert.equal(result.enrollment.classId, "tc1"); assert.equal(result.enrollment.status, "ENROLLED");
+  assert.equal(result.enrollment.arm, "A"); assert.equal(state.armAudits[0].newArm, "A");
   assert.equal(state.students[0].studentId, "SJ-001"); assert.equal(state.students[0].userId, "portal-user");
   assert.equal(state.enrollments.find(row => row.id === "source-enrollment").status, "COMPLETED");
   assert.deepEqual(state.academicRecords, [{ id: "old-result", studentId: student.id, totalScore: 88 }]);
@@ -127,4 +131,5 @@ test("continuation transaction rolls back the destination enrollment if its reco
   const response = await call("/api/admin/student-continuations", "ADMIN", valid);
   assert.equal(response.status, 500);
   assert.equal(state.enrollments.length, 1); assert.equal(state.continuations.length, 0); assert.equal(state.departmentAssignments.length, 0);
+  assert.equal(state.armAudits.length, 0);
 });

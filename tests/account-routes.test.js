@@ -121,12 +121,24 @@ test("Account management rejects unauthorized staff and student roles", async ()
   assert.equal((await call("/api/admin/students/student-1/account", "pupil", "POST", {})).status, 403);
 });
 
+test("session renewal rotates the signed cookie only for an active, current session", async () => {
+  const response = await call("/api/auth/renew", "admin", "POST", {});
+  const payload = await json(response);
+  assert.equal(response.status, 200);
+  assert.equal(payload.ok, true);
+  assert.ok(payload.sessionExpiresAt > Date.now());
+  assert.match(response.headers.get("set-cookie"), /school_token=session-admin-0/);
+  db.user.find(row => row.id === "admin").isActive = false;
+  const denied = await call("/api/auth/renew", "admin", "POST", {});
+  assert.equal(denied.status, 401);
+});
+
 test("authentication checks current account status, session version, role and mandatory password change", async () => {
-  const sessionClaims = new Map([["stale", { sub: "staff-existing", role: "ADMIN", sessionVersion: 1 }], ["forced", { sub: "staff-existing", role: "ADMIN", sessionVersion: 0 }], ["inactive", { sub: "staff-existing", role: "STAFF", sessionVersion: 0 }]]);
+  const sessionClaims = new Map([["stale", { sub: "staff-existing", role: "ADMIN", sessionVersion: 1 }], ["forced", { sub: "staff-existing", role: "ADMIN", sessionVersion: 0, exp: Math.floor(Date.now() / 1000) + 3600 }], ["inactive", { sub: "staff-existing", role: "STAFF", sessionVersion: 0 }]]);
   const currentAuth = createAuthMiddleware(prisma, token => { if (!sessionClaims.has(token)) throw new Error("invalid token"); return sessionClaims.get(token); });
   const app = express(); app.use((req, _res, next) => { req.cookies = { school_token: req.get("x-token") }; next(); });
   app.get("/api/protected", currentAuth, (req, res) => res.json({ role: req.user.role }));
-  app.get("/api/auth/me", currentAuth, (req, res) => res.json({ role: req.user.role, mustChangePassword: req.user.mustChangePassword }));
+  app.get("/api/auth/me", currentAuth, (req, res) => res.json({ role: req.user.role, mustChangePassword: req.user.mustChangePassword, sessionExpiresAt: req.user.sessionExpiresAt }));
   app.get("/api/auth/change-password", currentAuth, (_req, res) => res.json({ ok: true }));
   const tempServer = createServer(app); await new Promise(resolve => tempServer.listen(0, "127.0.0.1", resolve));
   try {
@@ -134,7 +146,7 @@ test("authentication checks current account status, session version, role and ma
     let response = await fetch(`${base}/api/protected`, { headers: { "x-token": "stale" } }); assert.equal(response.status, 401, "stale role/version claims are rejected");
     db.user.find(row => row.id === "staff-existing").mustChangePassword = true;
     response = await fetch(`${base}/api/protected`, { headers: { "x-token": "forced" } }); assert.equal(response.status, 403); assert.equal((await response.json()).code, "PASSWORD_CHANGE_REQUIRED");
-    response = await fetch(`${base}/api/auth/me`, { headers: { "x-token": "forced" } }); assert.equal((await response.json()).mustChangePassword, true);
+    response = await fetch(`${base}/api/auth/me`, { headers: { "x-token": "forced" } }); const session = await response.json(); assert.equal(session.mustChangePassword, true); assert.ok(session.sessionExpiresAt > Date.now());
     response = await fetch(`${base}/api/auth/change-password`, { headers: { "x-token": "forced" } }); assert.equal(response.status, 200);
     db.user.find(row => row.id === "staff-existing").isActive = false;
     response = await fetch(`${base}/api/protected`, { headers: { "x-token": "inactive" } }); assert.equal(response.status, 401);

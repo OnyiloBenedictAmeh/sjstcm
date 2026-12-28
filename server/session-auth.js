@@ -27,7 +27,7 @@ export function createAuthMiddleware(prisma, verify = (token, secret) => jwt.ver
         res.clearCookie("school_token", COOKIE_OPTIONS);
         return res.status(401).json({ error: "This account or session is no longer active. Sign in again." });
       }
-      req.user = { sub: user.id, role: user.role, email: user.email, mustChangePassword: user.mustChangePassword === true, sessionVersion: user.sessionVersion ?? 0 };
+      req.user = { sub: user.id, role: user.role, email: user.email, mustChangePassword: user.mustChangePassword === true, sessionVersion: user.sessionVersion ?? 0, sessionExpiresAt: claims.exp ? claims.exp * 1000 : null };
       const allowedWhileChanging = req.path === "/api/auth/change-password" || req.path === "/api/auth/me";
       if (req.user.mustChangePassword && !allowedWhileChanging) return res.status(403).json({ error: "Change your temporary password before continuing.", code: "PASSWORD_CHANGE_REQUIRED" });
       return next();

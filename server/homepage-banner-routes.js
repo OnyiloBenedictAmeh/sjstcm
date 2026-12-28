@@ -24,6 +24,8 @@ class BannerLimitError extends Error {}
 class BannerNotFoundError extends Error {}
 
 const fail = (res, message) => res.status(400).json({ error: message });
+const bannerCreateId = key => `banner-${key}`;
+const validCreateKey = key => typeof key === "string" && /^[a-zA-Z0-9_-]{20,128}$/.test(key);
 const routeError = (res, error, label) => {
   if (error instanceof BannerLimitError) return res.status(409).json({ error: error.message });
   if (error instanceof BannerNotFoundError || error?.code === "P2025") return res.status(404).json({ error: "Homepage banner not found." });
@@ -149,19 +151,48 @@ export function registerHomepageBannerRoutes(app, prisma, auth, requirePermissio
   });
 
   app.post("/api/admin/homepage-banners", ...guard, upload, async (req, res) => {
+    const requestKey = req.get("Idempotency-Key");
+    if (!validCreateKey(requestKey)) { await discardUpload(req); return fail(res, "A valid Idempotency-Key is required to safely create a homepage banner."); }
     const payload = parsePayload(req.body, { imageUploaded: Boolean(req.file) });
     if (payload.error) { await discardUpload(req); return fail(res, payload.error); }
+    const id = bannerCreateId(requestKey);
     let uploadedAsset;
+    let databaseWriteStarted = false;
     try {
+      const existing = await prisma.homepageBanner.findUnique({ where: { id } });
+      if (existing) { await discardUpload(req); return res.status(200).json(existing); }
       uploadedAsset = await storeUpload(req);
-      const data = { ...payload, imageUrl: uploadedAsset?.photoUrl || payload.imageUrl };
+      const data = { id, ...payload, imageUrl: uploadedAsset?.photoUrl || payload.imageUrl };
       const create = tx => tx.homepageBanner.create({ data });
+      databaseWriteStarted = true;
+      let replayed = false;
       const banner = data.isPublished
-        ? await runWithPublishLock(async tx => { await assertPublishedCapacity(tx); return create(tx); })
+        ? await runWithPublishLock(async tx => {
+          const concurrentRetry = await tx.homepageBanner.findUnique({ where: { id } });
+          if (concurrentRetry) {
+            replayed = true;
+            if (uploadedAsset) { await cleanupNewImage(uploadedAsset); uploadedAsset = null; }
+            return concurrentRetry;
+          }
+          await assertPublishedCapacity(tx);
+          return create(tx);
+        })
         : await prisma.homepageBanner.create({ data });
-      return res.status(201).json(banner);
+      return res.status(replayed ? 200 : 201).json(banner);
     } catch (error) {
-      if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await discardUpload(req);
+      if (error?.code === "P2002") {
+        const existing = await prisma.homepageBanner.findUnique({ where: { id } }).catch(() => null);
+        if (existing) {
+          if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await discardUpload(req);
+          return res.status(200).json(existing);
+        }
+      }
+      // Once storage or the database has accepted a write, a transport/database error
+      // can leave commit state unknown. Keep the uploaded asset to avoid breaking a
+      // banner that may already reference it; known validation/limit failures are safe to clean.
+      if (!databaseWriteStarted || error instanceof BannerLimitError) {
+        if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await discardUpload(req);
+      }
       return routeError(res, error, "ADMIN HOMEPAGE BANNER CREATE ERROR");
     }
   });
@@ -170,10 +201,12 @@ export function registerHomepageBannerRoutes(app, prisma, auth, requirePermissio
     const payload = parsePayload(req.body, { partial: true, imageUploaded: Boolean(req.file) });
     if (payload.error) { await discardUpload(req); return fail(res, payload.error); }
     let uploadedAsset;
+    let databaseWriteStarted = false;
     try {
       uploadedAsset = await storeUpload(req);
       if (uploadedAsset) payload.imageUrl = uploadedAsset.photoUrl;
       let banner;
+      databaseWriteStarted = true;
       if (payload.isPublished === true) {
         banner = await runWithPublishLock(async tx => {
           const existing = await tx.homepageBanner.findUnique({ where: { id: req.params.id } });
@@ -186,7 +219,9 @@ export function registerHomepageBannerRoutes(app, prisma, auth, requirePermissio
       }
       return res.json(banner);
     } catch (error) {
-      if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await discardUpload(req);
+      if (!databaseWriteStarted || error instanceof BannerLimitError || error instanceof BannerNotFoundError || error?.code === "P2025") {
+        if (uploadedAsset) await cleanupNewImage(uploadedAsset); else await discardUpload(req);
+      }
       return routeError(res, error, "ADMIN HOMEPAGE BANNER UPDATE ERROR");
     }
   });

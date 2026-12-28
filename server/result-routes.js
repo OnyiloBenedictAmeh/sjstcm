@@ -9,6 +9,7 @@ import { ensureTc1FirstTermCurriculum, filterNotOfferedTc1FirstTermRequirements,
 import { registerTc1CurriculumAvailabilityRoutes } from "./tc1-curriculum-availability-routes.js";
 import { loadTermClassResults } from "./term-class-ranking.js";
 import { sortStudentsByName } from "./student-name-order.js";
+import { validateEnrollmentArm } from "./technical-college-arms.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const ATTENDANCE = new Set(["PRESENT", "ABSENT"]);
@@ -124,16 +125,16 @@ function termFilename(term) {
   return ({ FIRST: "First_Term", SECOND: "Second_Term", THIRD: "Third_Term" })[term] || filenamePart(term);
 }
 
-async function marksheetRoster(prisma, { classId, sessionId, term }) {
+async function marksheetRoster(prisma, { classId, sessionId, term, arm = null }) {
   const [classRow, session, period, enrollments, registrations, requirements] = await Promise.all([
     prisma.class.findUnique({ where: { id: classId } }),
     prisma.session.findUnique({ where: { id: sessionId } }),
     prisma.resultPeriod.findFirst({ where: { sessionId, term } }),
-    prisma.enrollment.findMany({ where: { classId, sessionId, status: ACTIVE_ENROLLMENT }, include: { student: true, departmentAssignments: { where: { term }, include: { department: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] }),
+    prisma.enrollment.findMany({ where: { classId, sessionId, status: ACTIVE_ENROLLMENT, ...(arm ? { arm } : {}) }, include: { student: true, departmentAssignments: { where: { term }, include: { department: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] }),
     prisma.studentSubjectRegistration.findMany({ where: { classId, sessionId, term, status: "REGISTERED" }, include: { subject: true } }),
     prisma.classSubjectRequirement.findMany({ where: { classId, sessionId, OR: [{ term: null }, { term }] }, include: { subject: true } })
   ]);
-  if (!classRow || !session || !period) return null;
+  if (!classRow || !session || !period || validateEnrollmentArm(classRow.name, arm)) return null;
   const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId, className: classRow.name, sessionId, term, subjectIds: requirements.map(row => row.subjectId) });
   const effectiveRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: classRow.name, term, notOfferedSubjectIds });
   const activeEnrollments = enrollments.filter(row => row.student?.status !== "INACTIVE");
@@ -163,7 +164,7 @@ async function marksheetRoster(prisma, { classId, sessionId, term }) {
   ])];
   const departments = departmentIds.length ? await prisma.department.findMany({ where: { id: { in: departmentIds } } }) : [];
   const departmentById = new Map(departments.map(row => [row.id, row.name]));
-  return { classRow, session, period, enrollments: sortStudentsByName(activeEnrollments), subjects, departmentById, registrationKey, persistedRegistrationKey: new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`)), registrations: validRegistrations, notOfferedSubjectIds };
+  return { classRow, classLabel: `${classRow.name}${arm ? ` · Arm ${arm}` : ""}`, arm, session, period, enrollments: sortStudentsByName(activeEnrollments), subjects, departmentById, registrationKey, persistedRegistrationKey: new Set(validRegistrations.map(row => `${row.enrollmentId}:${row.subjectId}`)), registrations: validRegistrations, notOfferedSubjectIds };
 }
 
 async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
@@ -177,16 +178,16 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   const metadataSheet = workbook.getWorksheet("_Metadata");
   const meta = new Map(metadataSheet.getSheetValues().filter(Boolean).map(row => [row[1], row[2]]));
   if (meta.get("version") !== MARKSHEET_VERSION) throw new MarksheetValidationError("Workbook version is invalid.");
-  const classId = meta.get("classId"), sessionId = meta.get("sessionId"), term = meta.get("term"), periodId = meta.get("periodId");
+  const classId = meta.get("classId"), sessionId = meta.get("sessionId"), term = meta.get("term"), periodId = meta.get("periodId"), arm = meta.get("arm") || null;
   const subjectId = idValue(meta.get("subjectId")), subjectSpecific = Boolean(subjectId), sheetName = String(meta.get("worksheetName") || "Marks Entry");
   const sheet = workbook.getWorksheet(sheetName);
   if (!sheet || (!subjectSpecific && sheetName !== "Marks Entry")) throw new MarksheetValidationError("Marks-entry worksheet name does not match its metadata.");
   if (sheet.rowCount > MARKSHEET_LIMITS.rows || sheet.columnCount > MARKSHEET_LIMITS.columns || metadataSheet.rowCount > 16 || metadataSheet.columnCount > 3) throw new MarksheetValidationError("The workbook has too many rows or columns.");
   if (![classId, sessionId, periodId].every(idValue) || !TERMS.has(term)) throw new MarksheetValidationError("Workbook class, session, term or period metadata is invalid.");
-  const roster = await marksheetRoster(prisma, { classId, sessionId, term });
+  const roster = await marksheetRoster(prisma, { classId, sessionId, term, arm });
   if (!roster || roster.period.id !== periodId) throw Object.assign(new MarksheetValidationError("Workbook does not match the current class, session and term."), { status: 409 });
   if (roster.enrollments.length > MARKSHEET_LIMITS.students || roster.subjects.length > MARKSHEET_LIMITS.subjects || roster.enrollments.length * roster.subjects.length * 7 > MARKSHEET_LIMITS.cells) throw new MarksheetValidationError("This class roster exceeds the safe marksheet size limits.");
-  if (marksheetValue(sheet.getCell("A1")) !== "Class" || marksheetValue(sheet.getCell("B1")) !== roster.classRow.name || marksheetValue(sheet.getCell("C1")) !== "Session" || marksheetValue(sheet.getCell("D1")) !== roster.session.name || marksheetValue(sheet.getCell("E1")) !== "Term" || marksheetValue(sheet.getCell("F1")) !== term) throw Object.assign(new MarksheetValidationError("Visible class, session or term details were changed."), { status: 409 });
+  if (marksheetValue(sheet.getCell("A1")) !== "Class" || marksheetValue(sheet.getCell("B1")) !== roster.classLabel || marksheetValue(sheet.getCell("C1")) !== "Session" || marksheetValue(sheet.getCell("D1")) !== roster.session.name || marksheetValue(sheet.getCell("E1")) !== "Term" || marksheetValue(sheet.getCell("F1")) !== term) throw Object.assign(new MarksheetValidationError("Visible class, session or term details were changed."), { status: 409 });
   const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: periodId, classId } });
   if (publication) throw Object.assign(new MarksheetValidationError("This class term is already published."), { status: 409 });
   let allowedSubjectIds = new Set(roster.subjects.map(subject => subject.id));
@@ -264,17 +265,18 @@ async function parseMarksheet(prisma, req, buffer, startedAt = Date.now()) {
   const subjectName = subjectSpecific ? roster.subjects.find(subject => subject.id === subjectId)?.name || null : null;
   const resultState = existingResults.map(row => ({ enrollmentId: row.enrollmentId, submissionId: row.submissionId, attendance: row.attendance, ca1Score: row.ca1Score, ca2Score: row.ca2Score, ca3Score: row.ca3Score, ca4Score: row.ca4Score, caScore: row.caScore, examScore: row.examScore, totalScore: row.totalScore })).sort((a, b) => String(a.enrollmentId).localeCompare(String(b.enrollmentId)));
   const stateHash = createHash("sha256").update(JSON.stringify(resultState)).digest("hex");
-  return { hash, stateHash, classId, sessionId, term, periodId, subjectId, subjectSpecific, subjectName, roster, accepted, rejected, warnings, allowedSubjectIds: [...allowedSubjectIds] };
+  return { hash, stateHash, classId, sessionId, term, periodId, arm, subjectId, subjectSpecific, subjectName, roster, accepted, rejected, warnings, allowedSubjectIds: [...allowedSubjectIds] };
 }
 
 function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
   const access = [auth, allow("ADMIN", "STAFF"), requirePermission("RESULTS_ENTRY")];
   app.get("/api/teacher/results/marksheet", ...access, async (req, res) => {
     const { classId, sessionId, term } = req.query;
+    const arm = clean(req.query.arm).toUpperCase() || null;
     const requestedSubjectId = idValue(req.query.subjectId);
     if (![classId, sessionId].every(idValue) || !TERMS.has(term)) return bad(res, "Choose a class, academic session, and valid term.");
     try {
-      const roster = await marksheetRoster(prisma, { classId, sessionId, term });
+      const roster = await marksheetRoster(prisma, { classId, sessionId, term, arm });
       if (!roster) return bad(res, "Class, session, or result period not found.", 404);
       if (roster.enrollments.length > MARKSHEET_LIMITS.students || roster.subjects.length > MARKSHEET_LIMITS.subjects || roster.enrollments.length * roster.subjects.length * 7 > MARKSHEET_LIMITS.cells) return bad(res, "This class roster exceeds the safe marksheet size limits.", 413);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: roster.period.id, classId } });
@@ -311,7 +313,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
       const identityOffset = selectedSubject ? 1 : 0;
       const firstScoreColumn = 4 + identityOffset;
       const sheet = workbook.addWorksheet(worksheetName, { views: [{ state: "frozen", ySplit: 4, xSplit: 3 + identityOffset }] });
-      sheet.addRow(["Class", roster.classRow.name, "Session", roster.session.name, "Term", term]);
+      sheet.addRow(["Class", roster.classLabel, "Session", roster.session.name, "Term", term]);
       sheet.addRow(selectedSubject ? ["Serial No.", "Student ID", "Official Student Name", "Department"] : ["Student ID", "Official Student Name", "Department"]);
       const groupRow = sheet.getRow(3), labelRow = sheet.getRow(4);
       for (let identityColumn = 1; identityColumn <= 3 + identityOffset; identityColumn++) groupRow.getCell(identityColumn).value = identityColumn === 4 ? "Class placement" : "Identity";
@@ -326,7 +328,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
       }
       const metadata = workbook.addWorksheet("_Metadata");
       metadata.state = "veryHidden";
-      metadata.addRows([["version", MARKSHEET_VERSION], ["classId", classId], ["sessionId", sessionId], ["term", term], ["periodId", roster.period.id], ["columns", JSON.stringify(columns)], ["subjectId", selectedSubject?.id || ""], ["worksheetName", worksheetName]]);
+      metadata.addRows([["version", MARKSHEET_VERSION], ["classId", classId], ["sessionId", sessionId], ["term", term], ["periodId", roster.period.id], ["columns", JSON.stringify(columns)], ["subjectId", selectedSubject?.id || ""], ["worksheetName", worksheetName], ["arm", roster.arm || ""]]);
       sheet.getRow(3).font = { bold: true, color: { argb: "FFFFFFFF" } };
       sheet.getRow(4).font = { bold: true, color: { argb: "FFFFFFFF" } };
       for (const row of [sheet.getRow(3), sheet.getRow(4)]) row.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF17365D" } };
@@ -383,7 +385,8 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
   const validUploadedFile = req => req.file && /\.xlsx$/i.test(req.file.originalname) && req.file.mimetype === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" && req.file.buffer.subarray(0, 2).toString() === "PK";
   const previewResponse = (parsed, previewToken) => ({
     previewToken,
-    class: parsed.roster.classRow.name,
+    class: parsed.roster.classLabel,
+    arm: parsed.arm,
     session: parsed.roster.session.name,
     term: parsed.term,
     subject: parsed.subjectName || null,
@@ -396,9 +399,10 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
 
   app.get("/api/teacher/results/marksheet/subjects", ...access, async (req, res) => {
     const { classId, sessionId, term } = req.query;
+    const arm = clean(req.query.arm).toUpperCase() || null;
     if (![classId, sessionId].every(idValue) || !TERMS.has(term)) return bad(res, "Choose a class, academic session, and valid term.");
     try {
-      const roster = await marksheetRoster(prisma, { classId, sessionId, term });
+      const roster = await marksheetRoster(prisma, { classId, sessionId, term, arm });
       if (!roster) return bad(res, "Class, session, or result period not found.", 404);
       let allowed = new Set(roster.subjects.map(subject => subject.id));
       if (req.user.role !== "ADMIN") {
@@ -445,7 +449,7 @@ function addMarksheetsRoutes(app, prisma, auth, allow, requirePermission) {
         if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: preview.periodId, classId: preview.classId } })) return { published: true };
         const registrations = await tx.studentSubjectRegistration.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, term: preview.term, status: "REGISTERED" } });
         const registrationKeys = new Set(registrations.map(row => `${row.enrollmentId}:${row.subjectId}`));
-        const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true, student: { select: { status: true } } } });
+        const enrollments = await tx.enrollment.findMany({ where: { id: { in: preview.accepted.map(row => row.enrollmentId) }, classId: preview.classId, sessionId: preview.sessionId, status: ACTIVE_ENROLLMENT, ...(preview.arm ? { arm: preview.arm } : {}) }, select: { id: true, studentId: true, student: { select: { status: true } } } });
         if (enrollments.length !== preview.accepted.length || enrollments.some(row => row.student?.status === "INACTIVE") || preview.accepted.some(row => (preview.subjectSpecific ? row.scoreUpdates : row.scores).some(score => !registrationKeys.has(`${row.enrollmentId}:${score.subjectId}`)))) return { stale: true };
         const subjectIds = [...new Set(preview.accepted.flatMap(row => preview.subjectSpecific ? row.scoreUpdates.filter(score => Object.keys(score.updates).length).map(score => score.subjectId) : row.scores.map(score => score.subjectId)))];
         const assignments = await tx.teachingAssignment.findMany({ where: { classId: preview.classId, sessionId: preview.sessionId, subjectId: { in: subjectIds }, isPrimary: true } });
@@ -871,12 +875,15 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       ]);
       if (!assignment) return bad(res, "Primary teaching assignment not found.", 403);
       if (!period || period.sessionId !== assignment.sessionId) return bad(res, "Result period not found for this assignment.", 404);
+      const requestedArm = clean(req.query.arm).toUpperCase() || null;
+      const armError = validateEnrollmentArm(assignment.class?.name || (await prisma.class.findUnique({ where: { id: assignment.classId }, select: { name: true } }))?.name, requestedArm);
+      if (armError) return bad(res, armError);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
       if (publication) return bad(res, "This class term has already been published.", 409);
       if (await prisma.resultSubjectExemption.findFirst({ where: { resultPeriodId: period.id, requirement: { classId: assignment.classId, subjectId: assignment.subjectId } } })) return bad(res, "This subject is marked Not Taught for the selected class and term.", 409);
       const [submission, enrollments] = await Promise.all([
         prisma.resultSubmission.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId, subjectId: assignment.subjectId } }),
-        prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] })
+        prisma.enrollment.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT, ...(requestedArm ? { arm: requestedArm } : {}) }, include: { student: { select: { id: true, studentId: true, firstName: true, middleName: true, lastName: true, status: true } } }, orderBy: [{ student: { lastName: "asc" } }, { student: { firstName: "asc" } }, { student: { middleName: "asc" } }] })
       ]);
       const requirements = await prisma.classSubjectRequirement.findMany({ where: { classId: assignment.classId, sessionId: period.sessionId, OR: [{ term: null }, { term: period.term }] }, select: { subjectId: true } });
       const notOffered = await getNotOfferedTc1SubjectIds(prisma, { classId: assignment.classId, className: assignment.class?.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
@@ -885,7 +892,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       const registeredForSubject = registrations.length ? new Set(registrations.filter(row => row.subjectId === assignment.subjectId).map(row => row.enrollmentId)) : null;
       const rows = submission ? await prisma.studentSubjectResult.findMany({ where: { submissionId: submission.id } }) : [];
       const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
-      return res.json({ assignment, period, submission, assessmentPolicy, roster: sortStudentsByName(enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE" && (!registeredForSubject || registeredForSubject.has(enrollment.id)))).map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
+      return res.json({ assignment, period, submission, arm: requestedArm, assessmentPolicy, roster: sortStudentsByName(enrollments.filter(enrollment => enrollment.student.status !== "INACTIVE" && (!registeredForSubject || registeredForSubject.has(enrollment.id)))).map(enrollment => ({ enrollmentId: enrollment.id, ...enrollment.student, result: rows.find(row => row.enrollmentId === enrollment.id) || null })) });
     } catch (error) { return fail(res, error, "TEACHER RESULT ROSTER ERROR"); }
   });
 
@@ -897,6 +904,9 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
     try {
       const assignment = await staffAssignment(prisma, req.user.sub, req.params.assignmentId, req.user.role === "ADMIN");
       if (!assignment) return bad(res, "Primary teaching assignment not found.", 403);
+      const requestedArm = clean(req.query.arm).toUpperCase() || null;
+      const armError = validateEnrollmentArm(assignment.class?.name || (await prisma.class.findUnique({ where: { id: assignment.classId }, select: { name: true } }))?.name, requestedArm);
+      if (armError) return bad(res, armError);
       const period = await prisma.resultPeriod.findUnique({ where: { id: req.params.periodId } });
       if (!period || period.sessionId !== assignment.sessionId) return bad(res, "Result period not found for this assignment.", 404);
       const assessmentPolicy = await periodAssessmentPolicy(prisma, period);
@@ -905,7 +915,7 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       if (validationError) return bad(res, validationError);
       const publication = await prisma.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } });
       if (publication) return bad(res, "This class term has already been published.", 409);
-      const enrollments = await prisma.enrollment.findMany({ where: { id: { in: enrollmentIds }, classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, studentId: true, student: { select: { status: true } } } });
+      const enrollments = await prisma.enrollment.findMany({ where: { id: { in: enrollmentIds }, classId: assignment.classId, sessionId: assignment.sessionId, status: ACTIVE_ENROLLMENT, ...(requestedArm ? { arm: requestedArm } : {}) }, select: { id: true, studentId: true, arm: true, student: { select: { status: true } } } });
       if (enrollments.some(row => row.student?.status === "INACTIVE")) return bad(res, "Archived or inactive student profiles cannot receive new result changes.", 409);
       if (enrollments.length !== enrollmentIds.length) return bad(res, "Every result must belong to an enrolled student in this assigned class and session.", 403);
       const registrations = await prisma.studentSubjectRegistration.findMany({ where: { classId: assignment.classId, sessionId: assignment.sessionId, term: period.term, status: "REGISTERED" } });
@@ -917,9 +927,21 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: period.id, classId: assignment.classId } })) return { published: true };
         const current = await getOrCreateSubmission(tx, assignment, period);
         if (current.status !== "DRAFT" && current.status !== "RETURNED") throw Object.assign(new Error("Submission is locked."), { code: "P2025" });
+        const existingRows = await tx.studentSubjectResult.findMany({ where: { resultPeriodId: period.id, studentId: { in: enrollments.map(row => row.studentId) }, subjectId: assignment.subjectId } });
+        const existingByEnrollment = new Map(existingRows.map(row => [row.enrollmentId, row]));
+        const staleDraft = entries.some(entry => {
+          if (!Object.hasOwn(entry, "expectedResultPresent")) return false;
+          const existing = existingByEnrollment.get(entry.enrollmentId);
+          if (Boolean(existing) !== Boolean(entry.expectedResultPresent)) return true;
+          if (!existing || !entry.expectedResultUpdatedAt) return false;
+          const expectedDate = new Date(entry.expectedResultUpdatedAt);
+          return Number.isNaN(expectedDate.getTime()) || new Date(existing.updatedAt).toISOString() !== expectedDate.toISOString();
+        });
+        if (staleDraft) return { conflict: true };
+        const resultVersions = [];
         for (const entry of entries) {
           const enrollment = enrollments.find(row => row.id === entry.enrollmentId);
-          const existing = await tx.studentSubjectResult.findUnique({ where: { resultPeriodId_studentId_subjectId: { resultPeriodId: period.id, studentId: enrollment.studentId, subjectId: assignment.subjectId } } });
+          const existing = existingByEnrollment.get(entry.enrollmentId) || null;
           if (existing && existing.submissionId !== current.id) throw Object.assign(new Error("Duplicate student result."), { code: "P2002" });
           const attendance = entry.attendance ?? "PRESENT";
           const componentScores = Object.fromEntries(CA_COMPONENTS.map(key => [key, attendance === "ABSENT" ? null : entry[key] ?? null]));
@@ -930,16 +952,18 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
           const examScore = attendance === "ABSENT" ? null : entry.examScore ?? null;
           const totalScore = caScore != null && examScore != null ? caScore + examScore : null;
           const calculated = { ...componentScores, caScore, examScore, totalScore, grade: gradeFor(totalScore, assessmentPolicy.gradeBoundaries) };
-          await tx.studentSubjectResult.upsert({
+          const saved = await tx.studentSubjectResult.upsert({
             where: { resultPeriodId_studentId_subjectId: { resultPeriodId: period.id, studentId: enrollment.studentId, subjectId: assignment.subjectId } },
             create: { resultPeriodId: period.id, studentId: enrollment.studentId, enrollmentId: enrollment.id, classId: assignment.classId, sessionId: assignment.sessionId, subjectId: assignment.subjectId, submissionId: current.id, attendance, ...calculated },
             update: { enrollmentId: enrollment.id, submissionId: current.id, attendance, ...calculated }
           });
+          resultVersions.push({ enrollmentId: enrollment.id, updatedAt: saved.updatedAt || null });
         }
-        return tx.resultSubmission.update({ where: { id: current.id }, data: { status: "DRAFT" } });
+        return { submission: await tx.resultSubmission.update({ where: { id: current.id }, data: { status: "DRAFT" } }), resultVersions };
       });
       if (submission.published) return bad(res, "This class term has already been published.", 409);
-      return res.json(submission);
+      if (submission.conflict) return bad(res, "Scores changed after this roster was opened. Reload the roster and compare the latest saved draft before retrying.", 409);
+      return res.json({ ...submission.submission, resultVersions: submission.resultVersions || [] });
     } catch (error) { return fail(res, error, "RESULT DRAFT SAVE ERROR"); }
   });
 
@@ -994,12 +1018,14 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
         if (!submission) return null;
         if (submission.status !== "SUBMITTED") return { conflict: true };
         if (await tx.classResultPublication.findFirst({ where: { resultPeriodId: submission.resultPeriodId, classId: submission.classId } })) return { conflict: true };
+        let enrollments = [];
         if (action === "APPROVED") {
-          const [period, enrollments, rows] = await Promise.all([
+          const [period, activeEnrollments, rows] = await Promise.all([
             tx.resultPeriod.findUnique({ where: { id: submission.resultPeriodId } }),
-            tx.enrollment.findMany({ where: { classId: submission.classId, sessionId: submission.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true } }),
+            tx.enrollment.findMany({ where: { classId: submission.classId, sessionId: submission.sessionId, status: ACTIVE_ENROLLMENT }, select: { id: true, arm: true } }),
             tx.studentSubjectResult.findMany({ where: { submissionId: submission.id } })
           ]);
+          enrollments = activeEnrollments;
           if (!period) return { conflict: true };
           const byEnrollment = new Map(rows.map(row => [row.enrollmentId, row]));
           const incomplete = enrollments.some(enrollment => {
@@ -1014,16 +1040,27 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
           const approved = await tx.resultSubmission.findMany({ where: { resultPeriodId: submission.resultPeriodId, classId: submission.classId, subjectId: submission.subjectId, status: "APPROVED" } });
           const approvedIds = new Set(approved.map(item => item.id));
           const results = await tx.studentSubjectResult.findMany({ where: { resultPeriodId: submission.resultPeriodId, classId: submission.classId, subjectId: submission.subjectId } });
-          const ranked = results.filter(row => approvedIds.has(row.submissionId) && row.attendance === "PRESENT" && row.totalScore != null).sort((a, b) => b.totalScore - a.totalScore);
-          let previousScore = null, previousPosition = 0;
-          for (let index = 0; index < ranked.length; index++) {
-            const row = ranked[index];
-            const position = row.totalScore === previousScore ? previousPosition : index + 1;
-            previousScore = row.totalScore;
-            previousPosition = position;
-            await tx.studentSubjectResult.update({ where: { id: row.id }, data: { position } });
+          const armByEnrollment = new Map(enrollments.map(enrollment => [enrollment.id, enrollment.arm || null]));
+          const groups = new Map();
+          for (const row of results) {
+            const arm = armByEnrollment.get(row.enrollmentId) ?? null;
+            if (!approvedIds.has(row.submissionId) || row.attendance !== "PRESENT" || row.totalScore == null || !armByEnrollment.has(row.enrollmentId)) continue;
+            if (!groups.has(arm)) groups.set(arm, []);
+            groups.get(arm).push(row);
           }
-          const rankedIds = new Set(ranked.map(row => row.id));
+          const rankedIds = new Set();
+          for (const ranked of groups.values()) {
+            ranked.sort((a, b) => b.totalScore - a.totalScore);
+            let previousScore = null, previousPosition = 0;
+            for (let index = 0; index < ranked.length; index++) {
+              const row = ranked[index];
+              const position = row.totalScore === previousScore ? previousPosition : index + 1;
+              previousScore = row.totalScore;
+              previousPosition = position;
+              rankedIds.add(row.id);
+              await tx.studentSubjectResult.update({ where: { id: row.id }, data: { position } });
+            }
+          }
           for (const row of results) if (!rankedIds.has(row.id) && row.position != null) await tx.studentSubjectResult.update({ where: { id: row.id }, data: { position: null } });
         }
         return { submission: updated };
@@ -1077,10 +1114,14 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
 
   app.get("/api/admin/results/periods/:periodId/classes/:classId/broadsheet", auth, allow("ADMIN", "STAFF"), requirePermission("RESULTS_REVIEW"), async (req, res) => {
     try {
-      const classTerm = await loadTermClassResults(prisma, { periodId: req.params.periodId, classId: req.params.classId });
+      const requestedArm = clean(req.query.arm).toUpperCase() || null;
+      const classRecord = requestedArm ? await prisma.class.findUnique({ where: { id: req.params.classId }, select: { name: true } }) : null;
+      const armError = requestedArm ? validateEnrollmentArm(classRecord?.name, requestedArm) : null;
+      if (armError) return bad(res, armError);
+      const classTerm = await loadTermClassResults(prisma, { periodId: req.params.periodId, classId: req.params.classId, arm: requestedArm });
       if (!classTerm) return bad(res, "Result period or class not found.", 404);
       const requirements = [...new Map(classTerm.students.flatMap(student => student.results.map(result => [result.subjectId, { subjectId: result.subjectId, subject: { id: result.subjectId, name: result.subject } }]))).values()];
-      return res.json({ period: classTerm.period, classId: req.params.classId, published: classTerm.published, requirements, students: classTerm.students });
+      return res.json({ period: classTerm.period, classId: req.params.classId, arm: requestedArm, published: classTerm.published, requirements, students: classTerm.students });
     } catch (error) { return fail(res, error, "RESULT BROADSHEET ERROR"); }
   });
 
@@ -1101,8 +1142,8 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
       const exemptions = periodIds.length && classIds.length ? await prisma.resultSubjectExemption.findMany({ where: { resultPeriodId: { in: periodIds }, requirement: { classId: { in: classIds } } }, include: { requirement: { select: { classId: true, subjectId: true } } } }) : [];
       const ranked = new Map();
       for (const result of results) {
-        const key = `${result.resultPeriodId}:${result.enrollment.classId}`;
-        if (!ranked.has(key)) ranked.set(key, await loadTermClassResults(prisma, { periodId: result.resultPeriodId, classId: result.enrollment.classId }));
+        const key = `${result.resultPeriodId}:${result.enrollment.classId}:${result.enrollment.arm || "MERGED"}`;
+        if (!ranked.has(key)) ranked.set(key, await loadTermClassResults(prisma, { periodId: result.resultPeriodId, classId: result.enrollment.classId, arm: result.enrollment.arm || null }));
       }
       return res.json(results
         .filter(result => result.resultPeriod.publications.some(publication => publication.classId === result.enrollment.classId))
@@ -1126,9 +1167,10 @@ export function registerResultRoutes(app, prisma, auth, allow, requirePermission
           totalScore: result.totalScore,
           grade: result.grade,
           position: result.position,
-          overallPosition: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}`)?.students.find(row => row.id === student.id)?.summary.overallPosition ?? null,
-          overallPositionNumber: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}`)?.students.find(row => row.id === student.id)?.summary.positionNumber ?? null,
-          eligibleClassTotal: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}`)?.students.find(row => row.id === student.id)?.summary.classSize ?? null
+          arm: result.enrollment.arm || null,
+          overallPosition: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}:${result.enrollment.arm || "MERGED"}`)?.students.find(row => row.id === student.id)?.summary.overallPosition ?? null,
+          overallPositionNumber: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}:${result.enrollment.arm || "MERGED"}`)?.students.find(row => row.id === student.id)?.summary.positionNumber ?? null,
+          eligibleClassTotal: ranked.get(`${result.resultPeriodId}:${result.enrollment.classId}:${result.enrollment.arm || "MERGED"}`)?.students.find(row => row.id === student.id)?.summary.classSize ?? null
         })));
     } catch (error) { return fail(res, error, "STUDENT RESULT LIST ERROR"); }
   });

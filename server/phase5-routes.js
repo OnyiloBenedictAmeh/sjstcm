@@ -3,6 +3,7 @@ import { registerAnnualReportRoutes } from "./annual-report-routes.js";
 import { loadTermClassResults } from "./term-class-ranking.js";
 import { filterNotOfferedTc1FirstTermRequirements, getNotOfferedTc1SubjectIds } from "./tc1-first-term-curriculum.js";
 import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
+import { resolveEnrollmentDepartmentArm, technicalClassKey } from "./technical-college-arms.js";
 
 const TERMS = new Set(["FIRST", "SECOND", "THIRD"]);
 const technicalCollegeResultColumns = () => [
@@ -174,7 +175,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       ]);
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
-      const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
+      const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId, arm: enrollment.arm || null }).catch(() => null);
       const technicalCollege = isTechnicalClass(enrollment.class.name);
       const classTermStudent = classTerm?.students.find(row => row.id === student.id);
       const department = enrollment.departmentAssignments?.[0]?.department || (classTermStudent?.department ? { name: classTermStudent.department } : null);
@@ -240,7 +241,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       ]);
       const notOfferedSubjectIds = await getNotOfferedTc1SubjectIds(prisma, { classId: enrollment.classId, className: enrollment.class.name, sessionId: period.sessionId, term: period.term, subjectIds: requirements.map(row => row.subjectId) });
       const offeredRequirements = filterNotOfferedTc1FirstTermRequirements(requirements, { className: enrollment.class.name, term: period.term, notOfferedSubjectIds });
-      const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId }).catch(() => null);
+      const classTerm = await loadTermClassResults(prisma, { periodId: period.id, classId: enrollment.classId, arm: enrollment.arm || null }).catch(() => null);
       const technicalCollege = isTechnicalClass(enrollment.class.name);
       const classTermStudent = classTerm?.students.find(row => row.id === student.id);
       const classSummary = classTermStudent?.summary;
@@ -299,7 +300,7 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
     const { enrollmentId, resultPeriodId, action } = req.body || {}, reason = clean(req.body?.reason);
     if (!enrollmentId || !resultPeriodId || !["APPROVE", "WITHHOLD", "DEFER"].includes(action) || reason.length > 1000) return fail(res, "Choose an enrollment, result period and decision; provide a reason no longer than 1000 characters.");
     try {
-      const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true, departmentAssignments: { select: { term: true, departmentId: true } } } });
+      const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { student: true, class: true, session: true, departmentAssignments: { include: { department: { select: { name: true } } } } } });
       const period = await prisma.resultPeriod.findUnique({ where: { id: resultPeriodId } });
       if (!enrollment || !period || enrollment.sessionId !== period.sessionId) return fail(res, "Enrollment and approved result period do not match.", 409);
       const policy = await promotionPolicyForPeriod(period);
@@ -318,6 +319,8 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
       if (action === "APPROVE" && policy.reviewSettings?.allowOverride === false && assessment.eligibility !== "ELIGIBLE") return fail(res, "This policy does not allow approval when results are ineligible or require review.", 409);
       const data = { studentId: enrollment.studentId, sourceEnrollmentId: enrollment.id, sourceClassId: enrollment.classId, sourceSessionId: enrollment.sessionId, resultPeriodId, action, reason, average: assessment.average, eligibility: assessment.eligibility, decidedByUserId: req.user.sub };
       let targetDepartmentId = "";
+      let targetArm = null;
+      let targetDepartmentName = "";
       if (action === "APPROVE") {
         const targetClassId = clean(req.body?.targetClassId), targetSessionId = clean(req.body?.targetSessionId);
         if (!targetClassId || !targetSessionId || targetSessionId === enrollment.sessionId) return fail(res, "Approval requires a destination class and a different academic session.");
@@ -328,6 +331,13 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
         if (targetDepartmentId) {
           const choice = await validateDepartmentChoice(prisma, { className: targetClass.name, term: "FIRST", departmentId: targetDepartmentId });
           if (choice.error) return fail(res, choice.error);
+          targetDepartmentName = choice.department?.name || "";
+        }
+        if (["TC1", "TC2"].includes(technicalClassKey(targetClass.name))) {
+          if (!targetDepartmentName) targetDepartmentName = enrollment.departmentAssignments?.find(item => item.term === "FIRST")?.department?.name || "";
+          const assignment = resolveEnrollmentDepartmentArm(targetDepartmentName ? [targetDepartmentName] : []);
+          if (assignment.error) return fail(res, `Destination arm cannot be determined safely: ${assignment.error}`, 409);
+          targetArm = assignment.arm;
         }
       }
       const decision = await prisma.$transaction(async tx => {
@@ -335,7 +345,8 @@ export function registerPhase5Routes(app, prisma, auth, allow, requirePermission
           const target = await tx.session.findUnique({ where: { id: data.targetSessionId } });
           const klass = await tx.class.findUnique({ where: { id: data.targetClassId } });
           if (!target || !klass) throw new Error("TARGET_NOT_FOUND");
-          const newEnrollment = await tx.enrollment.create({ data: { studentId: enrollment.studentId, classId: data.targetClassId, sessionId: data.targetSessionId, status: "ENROLLED" } });
+          const newEnrollment = await tx.enrollment.create({ data: { studentId: enrollment.studentId, classId: data.targetClassId, sessionId: data.targetSessionId, status: "ENROLLED", arm: targetArm } });
+          if (targetArm) await tx.enrollmentArmAudit.create({ data: { enrollmentId: newEnrollment.id, previousArm: null, newArm: targetArm, actorUserId: req.user.sub, reason: `Arm derived from destination department: ${targetDepartmentName}.` } });
           if (isTechnicalClass(klass.name)) {
             for (const term of ACADEMIC_TERMS) {
               const sourceDepartmentId = enrollment.departmentAssignments?.find(item => item.term === term)?.departmentId;

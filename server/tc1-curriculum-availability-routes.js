@@ -24,13 +24,36 @@ export function registerTc1CurriculumAvailabilityRoutes(app, prisma, { admin, se
       const resolved = await resolveTc1FirstTermCurriculum(prisma, sessionId);
       if (resolved.classId !== req.params.classId) return res.status(404).json({ error: "The selected class is not the configured TC1 class." });
       const subjectIds = resolved.mapped.map(row => row.subject.id);
-      const [availability, requirements, history] = await Promise.all([
+      const period = await prisma.resultPeriod.findFirst({ where: { sessionId, term: "FIRST" }, orderBy: { createdAt: "desc" }, select: { id: true } });
+      const [availability, requirements, history, registrations, scores, submissions, publication, assignments, roster] = await Promise.all([
         prisma.tc1CurriculumSubjectAvailability.findMany({ where: { sessionId, subjectId: { in: subjectIds } } }),
         prisma.classSubjectRequirement.findMany({ where: { classId: resolved.classId, sessionId, subjectId: { in: subjectIds }, term: "FIRST", departmentId: null, scopeKey: "FIRST:COMMON" }, select: { subjectId: true } }),
-        prisma.tc1CurriculumSubjectAvailabilityAudit.findMany({ where: { sessionId, subjectId: { in: subjectIds } }, include: { actor: { select: { id: true, email: true, username: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] })
+        prisma.tc1CurriculumSubjectAvailabilityAudit.findMany({ where: { sessionId, subjectId: { in: subjectIds } }, include: { actor: { select: { id: true, email: true, username: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
+        prisma.studentSubjectRegistration.findMany({ where: { classId: resolved.classId, sessionId, term: "FIRST", status: "REGISTERED" }, select: { subjectId: true, enrollmentId: true } }),
+        period ? prisma.studentSubjectResult.findMany({ where: { classId: resolved.classId, sessionId, subjectId: { in: subjectIds }, resultPeriodId: period.id }, select: { subjectId: true, enrollmentId: true, attendance: true, caScore: true, ca1Score: true, ca2Score: true, ca3Score: true, ca4Score: true, examScore: true } }) : Promise.resolve([]),
+        period ? prisma.resultSubmission.findMany({ where: { classId: resolved.classId, resultPeriodId: period.id, subjectId: { in: subjectIds } }, select: { subjectId: true, status: true } }) : Promise.resolve([]),
+        period ? prisma.classResultPublication.findFirst({ where: { classId: resolved.classId, resultPeriodId: period.id }, select: { id: true } }) : Promise.resolve(null),
+        prisma.teachingAssignment.findMany({ where: { classId: resolved.classId, sessionId, subjectId: { in: subjectIds }, isPrimary: true }, select: { subjectId: true } }),
+        prisma.enrollment.findMany({ where: { classId: resolved.classId, sessionId, status: { not: "WITHDRAWN" }, student: { status: { not: "INACTIVE" } } }, select: { id: true } })
       ]);
       const availabilityBySubject = new Map(availability.map(row => [row.subjectId, row]));
       const configuredIds = new Set(requirements.map(row => row.subjectId));
+      const rosterIds = new Set(roster.map(row => row.id));
+      const validRegistrations = registrations.filter(row => rosterIds.has(row.enrollmentId));
+      const registrationKeys = new Set(registrations.map(row => `${row.subjectId}:${row.enrollmentId}`));
+      const registrationCounts = new Map();
+      for (const row of validRegistrations) registrationCounts.set(row.subjectId, (registrationCounts.get(row.subjectId) || 0) + 1);
+      const scoreCounts = new Map();
+      const completeScoreCounts = new Map();
+      for (const row of scores) {
+        if (!rosterIds.has(row.enrollmentId)) continue;
+        if (registrations.length && !registrationKeys.has(`${row.subjectId}:${row.enrollmentId}`)) continue;
+        if ([row.caScore, row.ca1Score, row.ca2Score, row.ca3Score, row.ca4Score, row.examScore].some(value => value != null)) scoreCounts.set(row.subjectId, (scoreCounts.get(row.subjectId) || 0) + 1);
+        const complete = row.attendance === "ABSENT" || (row.examScore != null && (row.caScore != null || [row.ca1Score, row.ca2Score, row.ca3Score, row.ca4Score].every(value => value != null)));
+        if (complete) completeScoreCounts.set(row.subjectId, (completeScoreCounts.get(row.subjectId) || 0) + 1);
+      }
+      const submissionBySubject = new Map(submissions.map(row => [row.subjectId, row.status]));
+      const assignedIds = new Set(assignments.map(row => row.subjectId));
       const historyBySubject = new Map();
       for (const change of history) {
         if (!historyBySubject.has(change.subjectId)) historyBySubject.set(change.subjectId, []);
@@ -38,7 +61,39 @@ export function registerTc1CurriculumAvailabilityRoutes(app, prisma, { admin, se
       }
       return res.json({ sessionId, classId: resolved.classId, subjects: resolved.mapped.map(({ requiredName, subject }) => {
         const current = availabilityBySubject.get(subject.id);
-        return { subjectId: subject.id, subjectName: requiredName, catalogueName: subject.name, configured: configuredIds.has(subject.id), isOffered: current?.isOffered ?? true, updatedAt: current?.updatedAt ?? null, history: historyBySubject.get(subject.id) || [] };
+        const configured = configuredIds.has(subject.id);
+        const registrationCount = registrationCounts.get(subject.id) || 0;
+        const expectedStudentCount = registrations.length ? registrationCount : roster.length;
+        const studentsWithScores = period ? (scoreCounts.get(subject.id) ?? 0) : null;
+        const studentsWithCompleteScores = period ? (completeScoreCounts.get(subject.id) ?? 0) : null;
+        const scoreEntryIncluded = assignedIds.has(subject.id) && current?.isOffered !== false;
+        const scoreEntryActivity = current?.isOffered === false ? "NOT_OFFERED"
+          : !period ? "NO_RESULT_PERIOD"
+            : registrations.length > 0 && registrationCount === 0 ? "NO_SUBJECT_REGISTRATIONS"
+            : expectedStudentCount === 0 ? "NO_ACTIVE_STUDENTS"
+              : studentsWithScores === 0 ? "NO_SCORES_ENTERED"
+                : studentsWithCompleteScores === expectedStudentCount ? "COMPLETE"
+                  : "INCOMPLETE";
+        return {
+          subjectId: subject.id,
+          subjectName: requiredName,
+          catalogueName: subject.name,
+          configured,
+          availabilityStatus: current ? (current.isOffered ? "OFFERED" : "NOT_OFFERED") : "NOT_REVIEWED",
+          isOffered: current?.isOffered ?? true,
+          scoreEntryIncluded,
+          marksheetIncluded: configured && (validRegistrations.length === 0 || registrationCount > 0) && current?.isOffered !== false,
+          marksheetUsesCurriculumFallback: configured && validRegistrations.length === 0 && current?.isOffered !== false,
+          registeredStudentCount: registrationCount,
+          expectedStudentCount,
+          studentsWithScores,
+          studentsWithCompleteScores,
+          scoreEntryActivity,
+          submissionStatus: submissionBySubject.get(subject.id) ?? null,
+          resultsPublished: Boolean(publication),
+          updatedAt: current?.updatedAt ?? null,
+          history: historyBySubject.get(subject.id) || []
+        };
       }) });
     } catch (error) {
       if (error?.code === "TC1_CURRICULUM_INVALID") return res.status(409).json({ error: error.message, missingSubjects: error.missingSubjects || [], ambiguousSubjects: error.ambiguousSubjects || [] });
@@ -68,7 +123,7 @@ export function registerTc1CurriculumAvailabilityRoutes(app, prisma, { admin, se
 
         const state = await tx.tc1CurriculumSubjectAvailability.findUnique({ where: { sessionId_subjectId: { sessionId, subjectId } } });
         const previousIsOffered = state?.isOffered ?? true;
-        if (previousIsOffered === isOffered) return { unchanged: true, isOffered };
+        if (state && previousIsOffered === isOffered) return { unchanged: true, isOffered };
 
         if (!isOffered) {
           const [registration, result, submission, publication] = await Promise.all([

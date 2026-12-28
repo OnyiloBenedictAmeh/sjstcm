@@ -6,7 +6,7 @@ import { registerMainAdminRoutes } from "../server/main-admin-routes.js";
 import { TC1_FIRST_TERM_CATALOGUE_ALIASES, TC1_FIRST_TERM_SUBJECTS } from "../server/technical-curriculum.js";
 
 let server, origin;
-const db = { student: [], class: [], session: [], department: [], enrollment: [], studentDepartmentAssignment: [], studentDepartmentAssignmentAudit: [], academicRecord: [], subject: [], classSubjectRequirement: [] };
+const db = { student: [], class: [], session: [], department: [], enrollment: [], enrollmentArmAudit: [], studentDepartmentAssignment: [], studentDepartmentAssignmentAudit: [], academicRecord: [], subject: [], classSubjectRequirement: [] };
 const grants = { admin: [], studentView: ["STUDENTS_VIEW"], studentManage: ["STUDENTS_VIEW", "STUDENTS_MANAGE"], academicView: ["ACADEMICS_VIEW"], academicManage: ["ACADEMICS_VIEW", "ACADEMICS_MANAGE"], results: ["STUDENTS_VIEW", "RESULTS_REVIEW"], none: [] };
 const match = (row, where = {}) => Object.entries(where).every(([key, value]) => key === "id" ? row.id === value : row[key] === value);
 const model = name => ({
@@ -23,7 +23,7 @@ const model = name => ({
   updateMany: async ({ where, data }) => { let count = 0; for (const row of db[name]) if ((!where.isCurrent || row.isCurrent) && (!where.id?.not || row.id !== where.id.not)) { Object.assign(row, data); count++; } return { count }; },
   delete: async ({ where }) => { db[name] = db[name].filter(row => row.id !== where.id); }
 });
-const prisma = Object.fromEntries(["student", "class", "session", "department", "enrollment", "studentDepartmentAssignment", "studentDepartmentAssignmentAudit", "academicRecord", "subject", "classSubjectRequirement"].map(name => [name, model(name)]));
+const prisma = Object.fromEntries(["student", "class", "session", "department", "enrollment", "enrollmentArmAudit", "studentDepartmentAssignment", "studentDepartmentAssignmentAudit", "academicRecord", "subject", "classSubjectRequirement"].map(name => [name, model(name)]));
 prisma.$transaction = async work => {
   const snapshot = structuredClone(db);
   try { return await work(prisma); }

@@ -4,6 +4,7 @@ import { findExactStudentNameMatches } from "./student-name-matching.js";
 import { SCHOOL_DEPARTMENTS } from "./school-departments.js";
 import { ensureTc1FirstTermCurriculum } from "./tc1-first-term-curriculum.js";
 import { ACADEMIC_TERMS, departmentAssignmentError, isTechnicalClass, saveEnrollmentDepartment, validateDepartmentChoice } from "./student-department-assignments.js";
+import { resolveEnrollmentDepartmentArm, technicalClassKey, validateEnrollmentArm } from "./technical-college-arms.js";
 
 const ENROLLMENT_STATUSES = new Set(["ENROLLED", "PROMOTED", "COMPLETED", "WITHDRAWN"]);
 const STAFF_EMPLOYMENT_STATUSES = new Set(["CURRENT", "FORMER"]);
@@ -412,6 +413,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
       if (!student || !session || !department) return res.status(404).json({ error: "Student, destination session, or department was not found." });
       if (student.status !== "ACTIVE") return res.status(409).json({ error: "Only active student profiles can be continued into TC1." });
       if (!SCHOOL_DEPARTMENTS.includes(department.name)) return bad(res, "Choose one of the approved technical departments.");
+      const targetArmResolution = resolveEnrollmentDepartmentArm([department.name]);
+      if (targetArmResolution.error) return res.status(409).json({ error: `TC1 arm cannot be determined safely: ${targetArmResolution.error}` });
       const jss3Ids = classes.filter(item => item.name.replace(/\s+/g, "").toUpperCase() === "JSS3").map(item => item.id);
       const tc1 = classes.find(item => item.name.replace(/\s+/g, "").toUpperCase() === "TC1");
       if (!jss3Ids.length || !tc1) return res.status(409).json({ error: "The JSS3 and TC1 classes must exist before continuation." });
@@ -435,7 +438,8 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         }
         const destinationEnrollments = await tx.enrollment.findMany({ where: { studentId: student.id, sessionId: session.id } });
         if (destinationEnrollments.length) throw Object.assign(new Error("This student already has an enrollment in the destination session."), { code: "ENROLLMENT_CONFLICT" });
-        const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: tc1.id, sessionId: session.id, status: "ENROLLED" } });
+        const enrollment = await tx.enrollment.create({ data: { studentId: student.id, classId: tc1.id, sessionId: session.id, status: "ENROLLED", arm: targetArmResolution.arm } });
+        await tx.enrollmentArmAudit.create({ data: { enrollmentId: enrollment.id, previousArm: null, newArm: targetArmResolution.arm, actorUserId: req.user.sub, reason: `Arm derived from destination department: ${department.name}.` } });
         for (const term of ["SECOND", "THIRD"]) await saveEnrollmentDepartment(tx, { enrollmentId: enrollment.id, term, departmentId: department.id, actorUserId: req.user.sub, reason: `Department selected during JSS3 to TC1 continuation; TC1 First Term remains pending.` });
         const continuation = await tx.studentContinuation.create({ data: { studentId: student.id, sourceEnrollmentId: source.id, targetEnrollmentId: enrollment.id, departmentId: department.id, transitionDate, reason, authorizedByUserId: req.user.sub }, include: { student: { select: { studentId: true } }, sourceEnrollment: { include: { class: true, session: true } }, targetEnrollment: { include: { class: true, session: true } }, department: true, authorizedBy: { select: { id: true } } } });
         return { replay: false, continuation, enrollment };
@@ -462,6 +466,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
           enrollments: {
             include: {
               class: { select: { id: true, name: true, level: true } },
+              armAuditHistory: { orderBy: { createdAt: "desc" } },
               session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
               departmentAssignments: { include: { department: { select: { id: true, name: true } } }, orderBy: { term: "asc" } }
             },
@@ -503,6 +508,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         where: { studentId: student.id },
         include: {
           class: { select: { id: true, name: true, level: true } },
+          armAuditHistory: { orderBy: { createdAt: "desc" } },
           session: { select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true } },
           departmentAssignments: { include: { department: { select: { id: true, name: true } } }, orderBy: { term: "asc" } }
         },
@@ -513,7 +519,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
   });
 
   app.post("/api/admin/students/:id/enrollments", ...manageStudents, async (req, res) => {
-    const classId = clean(req.body.classId), sessionId = clean(req.body.sessionId), departmentId = clean(req.body.departmentId), term = clean(req.body.term) || "FIRST";
+    const classId = clean(req.body.classId), sessionId = clean(req.body.sessionId), departmentId = clean(req.body.departmentId), term = clean(req.body.term) || "FIRST", arm = req.body.arm || null;
     const status = clean(req.body.status) || "ENROLLED";
     if (!classId || !sessionId) return bad(res, "Both classId and sessionId are required.");
     if (!ENROLLMENT_STATUSES.has(status)) return bad(res, "Enrollment status is invalid.");
@@ -524,16 +530,63 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
       if (!student || !classRecord || !session) return res.status(404).json({ error: "Student, class, or session not found." });
+      const armError = validateEnrollmentArm(classRecord.name, arm);
+      if (armError) return bad(res, armError);
       if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot receive new enrollments." });
       const choice = await validateDepartmentChoice(prisma, { className: classRecord.name, term, departmentId });
       if (choice.error) return bad(res, choice.error);
+      let enrollmentArm = null;
+      if (["TC1", "TC2"].includes(technicalClassKey(classRecord.name)) && (choice.department || arm)) {
+        const derived = resolveEnrollmentDepartmentArm(choice.department ? [choice.department.name] : []);
+        if (derived.error) return bad(res, derived.error, 409);
+        if (arm && derived.arm !== arm) return bad(res, `The selected department requires Arm ${derived.arm}.`, 409);
+        enrollmentArm = derived.arm;
+      }
       const enrollment = await prisma.$transaction(async tx => {
-        const created = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        const created = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status, arm: enrollmentArm }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        if (enrollmentArm) await tx.enrollmentArmAudit.create({ data: { enrollmentId: created.id, previousArm: null, newArm: enrollmentArm, actorUserId: req.user.sub, reason: clean(req.body.reason) || "Arm derived from enrollment department." } });
         if (departmentId) await saveEnrollmentDepartment(tx, { enrollmentId: created.id, term, departmentId, actorUserId: req.user.sub, reason: clean(req.body.reason) });
         return created;
       });
       return res.status(201).json(enrollment);
     } catch (error) { if (error?.code === "DEPARTMENT_CHANGE_REASON") return bad(res, error.message); return apiError(res, error, "ADMIN ENROLLMENT CREATE ERROR"); }
+  });
+
+  app.patch("/api/admin/students/:id/enrollments/:enrollmentId/arm", ...manageStudents, async (req, res) => {
+    const arm = req.body?.arm == null || req.body.arm === "" ? null : clean(req.body.arm).toUpperCase();
+    const reason = clean(req.body?.reason);
+    if (reason.length < 4 || reason.length > 1000) return bad(res, "Enter an arm change reason between 4 and 1000 characters.");
+    try {
+      const outcome = await prisma.$transaction(async tx => {
+        const [student, enrollment] = await Promise.all([
+          tx.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
+          tx.enrollment.findUnique({ where: { id: req.params.enrollmentId }, include: { class: { select: { name: true } }, departmentAssignments: { include: { department: { select: { name: true } } } } } })
+        ]);
+        if (!student) return { status: 404, error: "Student not found." };
+        if (!enrollment || enrollment.studentId !== student.id) return { status: 404, error: "Enrollment not found for this student." };
+        if (student.status !== "ACTIVE") return { status: 409, error: "Inactive or archived enrollment history cannot be changed." };
+        const validation = validateEnrollmentArm(enrollment.class.name, arm);
+        if (validation) return { status: 400, error: validation };
+        if (["TC1", "TC2"].includes(technicalClassKey(enrollment.class.name))) {
+          const departmentArm = resolveEnrollmentDepartmentArm(enrollment.departmentAssignments || []);
+          if (departmentArm.error) return { status: 409, error: `Arm assignment cannot be validated: ${departmentArm.error}` };
+          if (arm !== departmentArm.arm) return { status: 409, error: `This enrollment's department requires Arm ${departmentArm.arm}.` };
+        }
+        if (enrollment.arm === arm) return { enrollment, unchanged: true };
+        const [registration, result, submission, publication] = await Promise.all([
+          tx.studentSubjectRegistration.findFirst({ where: { enrollmentId: enrollment.id }, select: { id: true } }),
+          tx.studentSubjectResult.findFirst({ where: { enrollmentId: enrollment.id }, select: { id: true } }),
+          tx.resultSubmission.findFirst({ where: { classId: enrollment.classId, sessionId: enrollment.sessionId }, select: { id: true } }),
+          tx.classResultPublication.findFirst({ where: { classId: enrollment.classId, resultPeriod: { sessionId: enrollment.sessionId } }, select: { id: true } })
+        ]);
+        if (registration || result || submission || publication) return { status: 409, error: "Arm changes are locked after subject registration or result activity begins." };
+        const updated = await tx.enrollment.update({ where: { id: enrollment.id }, data: { arm } });
+        await tx.enrollmentArmAudit.create({ data: { enrollmentId: enrollment.id, previousArm: enrollment.arm, newArm: arm, actorUserId: req.user.sub, reason } });
+        return { enrollment: updated, previousArm: enrollment.arm, reason };
+      }, { isolationLevel: "Serializable" });
+      if (outcome.status) return res.status(outcome.status).json({ error: outcome.error });
+      return res.json(outcome);
+    } catch (error) { return apiError(res, error, "ADMIN ENROLLMENT ARM UPDATE ERROR"); }
   });
 
   app.patch("/api/admin/students/:id/enrollments/:enrollmentId/department", ...manageStudents, async (req, res) => {
@@ -583,7 +636,7 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
     try {
       const [student, previous, classRecord, session] = await Promise.all([
         prisma.student.findUnique({ where: { id: req.params.id }, select: { id: true, status: true } }),
-        prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { departmentAssignments: { select: { term: true, departmentId: true } } } }),
+        prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { departmentAssignments: { include: { department: { select: { name: true } } } } } }),
         prisma.class.findUnique({ where: { id: classId }, select: { id: true, name: true } }),
         prisma.session.findUnique({ where: { id: sessionId }, select: { id: true } })
       ]);
@@ -591,12 +644,22 @@ export function registerMainAdminRoutes(app, prisma, auth, requirePermission, ge
       if (student.status === "INACTIVE") return res.status(409).json({ error: "Inactive or archived student profiles cannot be transferred." });
       if (previous.status !== "ENROLLED") return bad(res, "Only an active enrollment can be transferred.");
       if (previous.sessionId === sessionId) return bad(res, "A transfer must use a different academic session.");
+      let targetDepartmentName = "";
       if (departmentId) {
         const choice = await validateDepartmentChoice(prisma, { className: classRecord.name, term: "FIRST", departmentId });
         if (choice.error) return bad(res, choice.error);
+        targetDepartmentName = choice.department?.name || "";
+      }
+      let targetArm = null;
+      if (["TC1", "TC2"].includes(technicalClassKey(classRecord.name))) {
+        if (!targetDepartmentName) targetDepartmentName = previous.departmentAssignments?.find(item => item.term === "FIRST")?.department?.name || "";
+        const derivedArm = resolveEnrollmentDepartmentArm(targetDepartmentName ? [targetDepartmentName] : []);
+        if (derivedArm.error) return bad(res, `Destination arm cannot be determined safely: ${derivedArm.error}`, 409);
+        targetArm = derivedArm.arm;
       }
       const result = await prisma.$transaction(async tx => {
-        const next = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status: "ENROLLED" }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        const next = await tx.enrollment.create({ data: { studentId: student.id, classId, sessionId, status: "ENROLLED", arm: targetArm }, include: { class: { select: { id: true, name: true } }, session: { select: { id: true, name: true, isCurrent: true } } } });
+        if (targetArm) await tx.enrollmentArmAudit.create({ data: { enrollmentId: next.id, previousArm: null, newArm: targetArm, actorUserId: req.user.sub, reason: `Arm derived from destination department: ${targetDepartmentName}.` } });
         if (isTechnicalClass(classRecord.name)) {
           const sourceAssignments = previous.departmentAssignments || [];
           for (const term of ACADEMIC_TERMS) {

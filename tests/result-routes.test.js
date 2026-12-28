@@ -231,6 +231,34 @@ test("TC2 and TC3 scoresheets only roster and accept enrollments registered for 
     assert.equal(blocked.status, 403, className);
   }
 });
+
+test("validated server drafts recover their entered scores when the authorized roster is reopened", async () => {
+  const subject = await createSubject("Draft Recovery Subject");
+  const assignment = await assign("staff1", subject.id);
+  const period = await createPeriod();
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  const saved = await call(`${path}/draft`, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", ca1Score: 8, ca2Score: 7, ca3Score: 9, ca4Score: 6, examScore: 52 }] });
+  assert.equal(saved.status, 200);
+  const reopened = await json(await call(`${path}/roster`, "teacher"));
+  assert.deepEqual([reopened.roster[0].result.ca1Score, reopened.roster[0].result.ca2Score, reopened.roster[0].result.ca3Score, reopened.roster[0].result.ca4Score, reopened.roster[0].result.examScore], [8, 7, 9, 6, 52]);
+  assert.equal(reopened.submission.status, "DRAFT");
+});
+
+test("stale score drafts are rejected instead of overwriting a newer saved score", async () => {
+  const subject = await createSubject("Concurrent Draft Subject");
+  const assignment = await assign("staff1", subject.id);
+  const period = await createPeriod();
+  const path = `/api/teacher/results/assignments/${assignment.id}/periods/${period.id}`;
+  assert.equal((await call(`${path}/draft`, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", caScore: 20, examScore: 40 }] })).status, 200);
+  const roster = await json(await call(`${path}/roster`, "teacher"));
+  const baseline = new Date(roster.roster[0].result.updatedAt).toISOString();
+  db.studentSubjectResult[0].caScore = 31;
+  db.studentSubjectResult[0].updatedAt = new Date(Date.parse(baseline) + 1000);
+  const stale = await call(`${path}/draft`, "teacher", "PUT", { entries: [{ enrollmentId: "enroll1", expectedResultPresent: true, expectedResultUpdatedAt: baseline, caScore: 22, examScore: 42 }] });
+  assert.equal(stale.status, 409);
+  assert.equal(db.studentSubjectResult[0].caScore, 31);
+});
+
 test("only primary assigned teachers can enter results and primary changes are audited", async () => {
   const math = await createSubject("Mathematics");
   const primary = await assign("staff1", math.id);

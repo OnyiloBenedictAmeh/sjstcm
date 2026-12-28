@@ -5,7 +5,7 @@ import { loadTermClassResults } from "../server/term-class-ranking.js";
 
 function fixture({ classId = "class-a", className = classId, sessionId = "session-a", term = "FIRST", published = true, notOffered = [] } = {}) {
   const period = { id: `${sessionId}-${term}`, sessionId, term, session: { id: sessionId, name: sessionId } };
-  const students = ["a", "b", "c", "incomplete", "low"].map(studentId => ({ id: `en-${studentId}`, enrollmentId: `en-${studentId}`, classId, sessionId, status: "ENROLLED", student: { id: studentId, studentId, firstName: studentId, lastName: "Student" }, departmentAssignments: [] }));
+  const students = ["a", "b", "c", "incomplete", "low"].map((studentId, index) => ({ id: `en-${studentId}`, enrollmentId: `en-${studentId}`, classId, sessionId, status: "ENROLLED", arm: index % 2 ? "B" : "A", student: { id: studentId, studentId, firstName: studentId, lastName: "Student" }, departmentAssignments: [] }));
   const subjects = [{ id: "math", name: "Math" }, { id: "science", name: "Science" }, { id: "not-taught", name: "Not Taught" }, { id: "not-required", name: "Not Required" }];
   const requirements = subjects.slice(0, 3).map(subject => ({ classId, sessionId, subjectId: subject.id, term: className === "TC1" ? "FIRST" : null, departmentId: null, scopeKey: className === "TC1" ? "FIRST:COMMON" : "LEGACY", subject }));
   const registrations = students.flatMap(student => ["math", "science", "not-taught"].map(subjectId => ({ enrollmentId: student.enrollmentId, classId, sessionId, term, status: "REGISTERED", subject: subjects.find(row => row.id === subjectId), subjectId, departmentId: null })));
@@ -15,7 +15,7 @@ function fixture({ classId = "class-a", className = classId, sessionId = "sessio
     resultPeriod: { findUnique: async () => period },
     classResultPublication: { findFirst: async () => published ? { id: "publication" } : null },
     class: { findUnique: async () => ({ id: classId, name: className }) },
-    enrollment: { findMany: async () => students },
+    enrollment: { findMany: async ({ where }) => students.filter(row => !where.arm || row.arm === where.arm) },
     classSubjectRequirement: { findMany: async () => requirements },
     studentSubjectRegistration: { findMany: async () => registrations },
     studentSubjectResult: { findMany: async ({ where }) => results.filter(row => row.resultPeriodId === where.resultPeriodId && row.classId === where.classId) },
@@ -41,6 +41,14 @@ test("term class ranking uses full registered subject averages, ties and competi
   assert.equal(byId.a.results.find(row => row.subjectId === "not-taught").notTaught, true);
   assert.equal(byId.a.results.some(row => row.subjectId === "not-required"), false);
   assert.equal(byId.a.results.find(row => row.subjectId === "math").position, 1);
+});
+
+test("arm-specific class results exclude the other arm before competition positions are calculated", async () => {
+  const { db } = fixture({ className: "TC1" });
+  const result = await loadTermClassResults(db, { periodId: "session-a-FIRST", classId: "class-a", arm: "A" });
+  assert.equal(result.students.length, 3);
+  assert.equal(result.students.every(student => student.arm === "A"), true);
+  assert.equal(result.students.every(student => student.summary.classSize === 3), true);
 });
 
 test("published result and print rows are alphabetical while score-based positions remain unchanged", async () => {
@@ -90,10 +98,10 @@ test("portal, report cards, Admin preview, whole-school printing and broadsheet 
     readFile(new URL("../public/js/official-report.js", import.meta.url), "utf8"),
     readFile(new URL("../public/js/admin.js", import.meta.url), "utf8")
   ]);
-  assert.match(resultRoutes, /loadTermClassResults\(prisma, \{ periodId: result\.resultPeriodId, classId: result\.enrollment\.classId \}\)/);
+  assert.match(resultRoutes, /loadTermClassResults\(prisma, \{ periodId: result\.resultPeriodId, classId: result\.enrollment\.classId, arm: result\.enrollment\.arm \|\| null \}\)/);
   assert.match(resultRoutes, /overallPosition: ranked\.get/);
   assert.match(resultRoutes, /students: classTerm\.students/);
-  assert.equal((cardRoutes.match(/loadTermClassResults\(prisma, \{ periodId: period\.id, classId: enrollment\.classId \}\)/g) || []).length, 2);
+  assert.equal((cardRoutes.match(/loadTermClassResults\(prisma, \{ periodId: period\.id, classId: enrollment\.classId, arm: enrollment\.arm \|\| null \}\)/g) || []).length, 2);
   assert.match(portal, /positionTitle\.textContent = "Position in Class"/);
   assert.match(renderer, /"overallPosition","Position in Class"/);
   assert.match(admin, /<th>POSITION IN CLASS<\/th>/);

@@ -4,6 +4,7 @@ export function studentEnrollmentFilters(query = {}) {
   const where = {
     ...(query.classId ? { classId: String(query.classId) } : {}),
     ...(query.sessionId ? { sessionId: String(query.sessionId) } : {}),
+    ...(["A", "B"].includes(String(query.arm || "").toUpperCase()) ? { arm: String(query.arm).toUpperCase() } : {}),
     ...(ENROLLMENT_STATUSES.has(query.enrollmentStatus) ? { status: query.enrollmentStatus } : {})
   };
   if (query.departmentId === "pending") Object.assign(where, { class: { name: { in: ["TC1", "TC 1"] } }, departmentAssignments: { none: { term: "FIRST" } } });
@@ -17,6 +18,7 @@ function placement(student) {
   const technical = /^TC[123]$/i.test(className.replace(/\s+/g, ""));
   return {
     department: technical ? enrollment.departmentAssignments?.[0]?.department?.name || "Department Pending" : "Other classes",
+    arm: enrollment?.arm || "",
     className
   };
 }

@@ -10,7 +10,7 @@
 .demo-note { border-left: 4px solid var(--accent); text-align: left; }
 .private-note { background: #f4f6f9; }
 .onboarding-steps { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 0 0 20px; padding: 0; list-style: none; counter-reset: onboarding; }
-.onboarding-steps li { min-width: 0; padding: 12px 8px; border-bottom: 3px solid var(--line); color: var(--muted); font-size: .78rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+.onboarding-steps li { min-width: 0; padding: 12px 8px; border-bottom: 3px solid var(--line); color: var(--muted); font-size: .82rem; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
 .onboarding-steps li[aria-current="step"] { border-color: var(--accent); color: var(--ink); }
 .onboarding-steps li.complete { border-color: #84a98c; color: #315d3a; }
 .onboarding-card, .confirmation-card { padding: clamp(20px, 5vw, 42px); border: 1px solid var(--line); border-radius: var(--radius); background: #fff; box-shadow: var(--shadow); }
@@ -58,7 +58,7 @@
 
 @media (max-width: 700px) {
   .onboarding-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .onboarding-steps li { font-size: .74rem; }
+  .onboarding-steps li { font-size: .8rem; }
 }
 
 @media (max-width: 480px) {

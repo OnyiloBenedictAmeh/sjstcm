@@ -35,7 +35,7 @@ function bannerModel() {
       if (key === "id" && value && typeof value === "object" && "not" in value) return row.id !== value.not;
       return row[key] === value;
     })).length,
-    create: async ({ data }) => { const row = { id: `banner-${++sequence}`, createdAt: new Date(sequence * 1000), updatedAt: new Date(sequence * 1000), isPublished: false, displayOrder: 0, description: null, buttonText: null, buttonUrl: null, ...data }; rows.push(row); return clone(row); },
+    create: async ({ data }) => { if (rows.some(item => item.id === data.id)) { const error = new Error("duplicate banner id"); error.code = "P2002"; throw error; } const row = { id: data.id || `banner-${++sequence}`, createdAt: new Date(sequence * 1000), updatedAt: new Date(sequence * 1000), isPublished: false, displayOrder: 0, description: null, buttonText: null, buttonUrl: null, ...data }; rows.push(row); return clone(row); },
     update: async ({ where, data }) => { const row = rows.find(item => item.id === where.id); if (!row) { const error = new Error("missing"); error.code = "P2025"; throw error; } Object.assign(row, data, { updatedAt: new Date() }); return clone(row); },
     delete: async ({ where }) => { const index = rows.findIndex(item => item.id === where.id); if (index < 0) { const error = new Error("missing"); error.code = "P2025"; throw error; } return clone(rows.splice(index, 1)[0]); }
   };
@@ -82,14 +82,14 @@ before(async () => {
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
 beforeEach(() => { rows = []; sequence = 0; cleanupCount = 0; transactionTail = Promise.resolve(); });
 
-const call = (path, { user, method = "GET", body, multipart = false } = {}) => fetch(`${origin}${path}`, {
+const call = (path, { user, method = "GET", body, multipart = false, headers = {} } = {}) => fetch(`${origin}${path}`, {
   method,
-  headers: { ...(user ? { "x-user": user } : {}), ...(body && !multipart ? { "content-type": "application/json" } : {}) },
+  headers: { ...(user ? { "x-user": user } : {}), ...(body && !multipart ? { "content-type": "application/json" } : {}), ...headers },
   body: body ? multipart ? body : JSON.stringify(body) : undefined
 });
 const valid = (overrides = {}) => ({ heading: "Welcome", imageUrl: "https://images.example/banner.jpg", imageAlt: "Students at school", ...overrides });
-const create = async (overrides = {}, user = "editor") => {
-  const response = await call("/api/admin/homepage-banners", { user, method: "POST", body: valid(overrides) });
+const create = async (overrides = {}, user = "editor", key = `banner-attempt-${++sequence}-local-key`) => {
+  const response = await call("/api/admin/homepage-banners", { user, method: "POST", body: valid(overrides), headers: { "Idempotency-Key": key } });
   return { response, banner: await response.json() };
 };
 
@@ -124,17 +124,52 @@ test("banner CRUD validates fields, updates only the selected banner, and delete
   assert.equal(cleanupCount, 0, "deleting a banner never deletes its uploaded image");
 });
 
+test("banner creation retries with one idempotency key return the same record", async () => {
+  const key = "retryable-banner-create-key-0001";
+  const first = await create({ heading: "Retry safe" }, "editor", key);
+  const retry = await create({ heading: "Retry safe" }, "editor", key);
+  assert.equal(first.response.status, 201);
+  assert.equal(retry.response.status, 200);
+  assert.equal(retry.banner.id, first.banner.id);
+  assert.equal(rows.filter(row => row.id === first.banner.id).length, 1);
+  assert.equal(rows.length, 1);
+});
+
+test("concurrent banner retries with one key create exactly one banner record", async () => {
+  const key = "concurrent-banner-create-key-0001";
+  const results = await Promise.all([create({ heading: "Concurrent retry" }, "editor", key), create({ heading: "Concurrent retry" }, "editor", key)]);
+  assert.deepEqual(results.map(item => item.response.status).sort(), [200, 201]);
+  assert.equal(new Set(results.map(item => item.banner.id)).size, 1);
+  assert.equal(rows.length, 1);
+});
+
+test("concurrent published create retries replay before checking the five-banner limit", async () => {
+  for (let index = 0; index < 4; index++) await create({ heading: `Existing published ${index}`, isPublished: true });
+  const key = "concurrent-published-banner-create-01";
+  const results = await Promise.all([create({ heading: "Published retry", isPublished: true }, "editor", key), create({ heading: "Published retry", isPublished: true }, "editor", key)]);
+  assert.deepEqual(results.map(item => item.response.status).sort(), [200, 201]);
+  assert.equal(rows.length, 5);
+  assert.equal(rows.filter(row => row.isPublished).length, 5);
+});
+
+test("banner creation rejects a missing idempotency key and does not write a record", async () => {
+  const response = await call("/api/admin/homepage-banners", { user: "editor", method: "POST", body: valid() });
+  assert.equal(response.status, 400);
+  assert.equal(rows.length, 0);
+  assert.match((await response.json()).error, /Idempotency-Key/);
+});
+
 test("multipart banner image uploads reuse shared public content storage and reject invalid image bytes", async () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
   const form = new FormData();
   for (const [key, value] of Object.entries({ heading: "Uploaded", imageAlt: "Alt" })) form.set(key, value);
   form.set("image", new Blob([png], { type: "image/png" }), "banner.png");
-  const response = await call("/api/admin/homepage-banners", { user: "editor", method: "POST", body: form, multipart: true });
+  const response = await call("/api/admin/homepage-banners", { user: "editor", method: "POST", body: form, multipart: true, headers: { "Idempotency-Key": "banner-upload-request-key-0001" } });
   assert.equal(response.status, 201);
   assert.match((await response.json()).imageUrl, /^https:\/\/test\.public\.blob\.vercel-storage\.com\/content\//);
 
   const forged = new FormData(); forged.set("heading", "Forged"); forged.set("imageAlt", "Alt"); forged.set("image", new Blob(["not png"], { type: "image/png" }), "fake.png");
-  assert.equal((await call("/api/admin/homepage-banners", { user: "editor", method: "POST", body: forged, multipart: true })).status, 400);
+  assert.equal((await call("/api/admin/homepage-banners", { user: "editor", method: "POST", body: forged, multipart: true, headers: { "Idempotency-Key": "banner-upload-request-key-0002" } })).status, 400);
 });
 
 test("publication lifecycle enforces five published banners including concurrent requests", async () => {

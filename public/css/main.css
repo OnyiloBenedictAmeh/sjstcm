@@ -15,6 +15,13 @@
   --radius: 18px;
   --shadow: 0 12px 35px rgba(20, 33, 61, 0.08);
   --max-width: 1400px;
+  --space-1: 0.375rem;
+  --space-2: 0.625rem;
+  --space-3: 0.875rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --focus-ring: 0 0 0 3px rgb(0 87 184 / 18%);
 }
 
 
@@ -28,6 +35,7 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 88px;
 }
 
 body {
@@ -44,7 +52,13 @@ body {
   color: var(--ink);
   background: var(--surface);
   line-height: 1.65;
+  overflow-x: clip;
 }
+
+:where(h1, h2, h3) { text-wrap: balance; }
+:where(button, input, select, textarea) { accent-color: var(--accent); }
+:where(button, a, summary, input, select, textarea):focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+::selection { color: #fff; background: #174f84; }
 
 body:not(.admin-body)::before {
   content: "";
@@ -315,7 +329,8 @@ p {
 
   border: 0;
 
-  padding: 12px 18px;
+  min-height: 44px;
+  padding: 10px 18px;
 
   border-radius: 10px;
 
@@ -324,6 +339,9 @@ p {
   cursor: pointer;
 
   display: inline-block;
+  line-height: 1.25;
+  text-align: center;
+  vertical-align: middle;
 
   transition:
     background 0.2s ease,
@@ -621,8 +639,10 @@ body:not(.admin-body) > .back-to-top {
 .auth-card textarea,
 .auth-card select {
   width: 100%;
+  min-width: 0;
+  min-height: 46px;
 
-  padding: 14px 16px;
+  padding: 11px 14px;
 
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -636,6 +656,24 @@ body:not(.admin-body) > .back-to-top {
   min-height: 150px;
   resize: vertical;
 }
+
+.form input:focus-visible,
+.form textarea:focus-visible,
+.form select:focus-visible,
+.auth-card input:focus-visible,
+.auth-card textarea:focus-visible,
+.auth-card select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.form label,
+.auth-card label { min-width: 0; line-height: 1.45; }
+.form input[type="checkbox"],
+.form input[type="radio"],
+.auth-card input[type="checkbox"],
+.auth-card input[type="radio"] { width: 18px; height: 18px; min-height: 0; padding: 0; }
 
 .form input::placeholder,
 .form textarea::placeholder,
@@ -1104,6 +1142,8 @@ body:not(.admin-body) > .back-to-top {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #fff;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .term-results-card { min-width: 0; }
@@ -1145,6 +1185,44 @@ th {
 
 tr:last-child td {
   border-bottom: 0;
+}
+
+.table-wrap:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.table-wrap table { min-width: 100%; }
+.table-wrap th { position: sticky; top: 0; z-index: 1; color: #243e5b; }
+.table-wrap td { vertical-align: top; }
+
+@media (max-width: 700px) {
+  .site-header { padding-inline: clamp(14px, 4vw, 24px); }
+  .site-header nav .nav-group > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 46px;
+    padding: 10px 0;
+    cursor: pointer;
+    font-weight: 650;
+  }
+  .site-header nav .nav-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: min(100%, 18rem);
+    min-height: 46px;
+    margin: 10px auto 0;
+  }
+  .site-header nav a { min-height: 44px; }
+  .hero { min-height: min(520px, calc(100svh - 68px)); }
+  .section-heading { gap: 14px; }
+}
+
+@media (max-width: 420px) {
+  .site-header { padding-inline: 12px; }
+  .school-logo { width: 42px; height: 42px; }
+  .actions .button { min-height: 46px; }
+  .form, .auth-card { gap: 16px; }
+  th, td { padding: 11px 12px; }
 }
 
 
