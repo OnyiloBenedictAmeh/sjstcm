@@ -56,17 +56,18 @@ function parsePayload(body, { partial = false, imageUploaded = false } = {}) {
     if (!Object.hasOwn(body, key)) continue;
     const value = clean(body[key]);
     if (value == null) {
+      if (key === "imageAlt") { data[key] = ""; continue; }
       if (!["description", "buttonText", "buttonUrl"].includes(key)) return { error: `${key} is required.` };
       data[key] = null;
       continue;
     }
-    if (value === "" && ["description", "buttonText", "buttonUrl"].includes(key)) {
-      data[key] = null;
+    if (value === "" && ["description", "imageAlt", "buttonText", "buttonUrl"].includes(key)) {
+      data[key] = key === "imageAlt" ? "" : null;
       continue;
     }
     if (typeof value !== "string") return { error: `${key} must be a string.` };
     if (value.length > limit) return { error: `${key} must be at most ${limit} characters.` };
-    if (["heading", "imageAlt", "imageUrl"].includes(key) && !value) return { error: `${key} is required.` };
+    if (["heading", "imageUrl"].includes(key) && !value) return { error: `${key} is required.` };
     if (key === "imageUrl" && !validImageUrl(value)) return { error: "imageUrl must be an HTTP(S) URL or an owned content upload." };
     if (key === "buttonUrl" && value && !validButtonUrl(value)) return { error: "buttonUrl must be a relative path or HTTP(S) URL." };
     data[key] = value || null;
@@ -88,7 +89,8 @@ function parsePayload(body, { partial = false, imageUploaded = false } = {}) {
   if (imageUploaded) delete data.imageUrl;
   if (!partial) {
     if (!imageUploaded && !data.imageUrl) return { error: "imageUrl is required." };
-    for (const key of ["heading", "imageAlt"]) if (!data[key]) return { error: `${key} is required.` };
+    if (!data.heading) return { error: "heading is required." };
+    if (!Object.hasOwn(data, "imageAlt")) data.imageAlt = "";
   }
   return data;
 }

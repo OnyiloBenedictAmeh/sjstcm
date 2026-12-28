@@ -4436,7 +4436,7 @@ async function saveHomepageBanner(event) {
   const imageAlt = form.elements.imageAlt.value.trim();
   const displayOrder = Number(form.elements.displayOrder.value);
   const isPublished = form.elements.isPublished.checked;
-  if (!heading || !imageAlt || (!file && !imageUrl)) return setMessage("#homepage-banner-form-status", "Heading, alternative text, and an image or image URL are required.", "error");
+  if (!heading || (!file && !imageUrl)) return setMessage("#homepage-banner-form-status", "A heading and an image or image URL are required.", "error");
   if (imageUrl && !validHomepageBannerUrl(imageUrl, true)) return setMessage("#homepage-banner-form-status", "Enter an HTTP(S) image URL or upload an image.", "error");
   if (!Number.isInteger(displayOrder) || displayOrder < 0 || displayOrder > 1000000) return setMessage("#homepage-banner-form-status", "Display order must be a whole number from 0 to 1000000.", "error");
   const existing = homepageBannerRows.find(row => row.id === id);

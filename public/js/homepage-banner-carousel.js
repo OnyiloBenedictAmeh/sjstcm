@@ -23,7 +23,7 @@ export function normalizeHomepageBanners(data, baseUrl = DEFAULT_BASE_URL) {
     const heading = typeof item.heading === "string" ? item.heading.trim() : "";
     const imageAlt = typeof item.imageAlt === "string" ? item.imageAlt.trim() : "";
     const imageUrl = typeof item.imageUrl === "string" ? item.imageUrl.trim() : "";
-    if (!heading || !imageAlt || !safeWebUrl(imageUrl, baseUrl)) return [];
+    if (!heading || !safeWebUrl(imageUrl, baseUrl)) return [];
 
     const buttonText = typeof item.buttonText === "string" ? item.buttonText.trim() : "";
     const buttonUrl = typeof item.buttonUrl === "string" ? item.buttonUrl.trim() : "";
