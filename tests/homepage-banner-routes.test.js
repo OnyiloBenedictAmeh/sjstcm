@@ -4,7 +4,7 @@ import express from "express";
 import multer from "multer";
 import { createServer } from "node:http";
 import { registerHomepageBannerRoutes } from "../server/homepage-banner-routes.js";
-import { BLOB_STORAGE_NOT_CONFIGURED } from "../server/blob-storage.js";
+import { IMAGE_STORAGE_UNAVAILABLE } from "../server/blob-storage.js";
 
 let server, origin;
 let rows = [];
@@ -95,8 +95,8 @@ const create = async (overrides = {}, user = "editor", key = `banner-attempt-${+
   return { response, banner: await response.json() };
 };
 
-test("missing public Blob configuration returns 503 and does not save a homepage banner", async () => {
-  storageFailure = Object.assign(new Error("Class image storage is not configured."), { code: BLOB_STORAGE_NOT_CONFIGURED });
+test("unavailable image storage returns 503 and does not save a homepage banner", async () => {
+  storageFailure = Object.assign(new Error("Image storage is temporarily unavailable."), { code: IMAGE_STORAGE_UNAVAILABLE });
   const form = new FormData();
   form.set("heading", "Welcome");
   form.set("imageAlt", "Students at school");
@@ -111,7 +111,7 @@ test("missing public Blob configuration returns 503 and does not save a homepage
   });
 
   assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /image storage is temporarily unavailable/i);
+  assert.match((await response.json()).error, /image uploads are temporarily unavailable/i);
   assert.equal(rows.length, 0);
 });
 

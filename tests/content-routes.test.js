@@ -55,15 +55,14 @@ const auth = (req, res, next) => { const user = req.get("x-user"); if (!user) re
 const requirePermission = (...required) => (req, res, next) => { const grants = permissions[req.user.sub] || []; if (req.user.role === "ADMIN" || required.every(key => grants.includes(key))) return next(); return res.status(403).json({ error: "FORBIDDEN" }); };
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, ["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) });
 const stored = new Map();
-beforeEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); });
-afterEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); });
+let uploadFailure = null;
+beforeEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); uploadFailure = null; });
+afterEach(() => { for (const rows of Object.values(state)) rows.length = 0; stored.clear(); uploadFailure = null; });
 const uploadTools = {
   imageUpload,
   uploadsRoot: "",
   isVercel: true,
-  blobDelete: async key => stored.delete(key),
-  blobTokenFor: () => "test-token",
-  storeUploadedImage: async (file, folder) => { const pathname = `${folder}/${Date.now()}-${Math.random()}.png`; const result = { photoUrl: `https://test.public.blob.vercel-storage.com/${pathname}`, blobPathname: pathname, access: "public" }; stored.set(pathname, file.buffer); return result; },
+  storeUploadedImage: async (file, folder) => { if (uploadFailure) throw uploadFailure; const pathname = `${folder}/${Date.now()}-${Math.random()}.png`; const result = { photoUrl: `https://test.public.blob.vercel-storage.com/${pathname}`, blobPathname: pathname, access: "public" }; stored.set(pathname, file.buffer); return result; },
   cleanupNewImage: async asset => { if (asset?.blobPathname) stored.delete(asset.blobPathname); }
 };
 
@@ -236,7 +235,7 @@ test("department main picture uploads, replaces owned storage and preserves exis
   assert.equal((await textUpdate.json()).imageUrl, replaced.imageUrl, "text edits retain the current cover image");
 });
 
-test("gallery supports permissioned CRUD, validates image signatures and cleans owned assets only", async () => {
+test("gallery supports permissioned CRUD and retains existing remote image assets", async () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
   const form = new FormData(); form.set("title", "Photo"); form.set("image", new Blob([png], { type: "image/png" }), "photo.png");
   const createdResponse = await call("/api/admin/gallery", { user: "gallerist", method: "POST", body: form }); assert.equal(createdResponse.status, 201); const item = await createdResponse.json(); assert.match(item.imageUrl, /^https:\/\/test\.public\.blob\.vercel-storage\.com\/content\//);
@@ -247,7 +246,7 @@ test("gallery supports permissioned CRUD, validates image signatures and cleans 
   const tooLarge = new FormData(); tooLarge.set("image", new Blob([Buffer.alloc(4 * 1024 * 1024 + 1)], { type: "image/png" }), "large.png");
   assert.equal((await call("/api/admin/gallery", { user: "gallerist", method: "POST", body: tooLarge })).status, 400);
   const externalUpdate = await call(`/api/admin/gallery/${item.id}`, { user: "gallerist", method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "External", imageUrl: "https://images.example/school.jpg" }) }); assert.equal(externalUpdate.status, 200);
-  assert.equal(stored.size, 0, "replaced owned blob is cleaned after reference check");
+  assert.equal(stored.size, 1, "replacing an image URL does not delete existing remote assets");
   assert.equal((await call(`/api/admin/gallery/${item.id}`, { user: "gallerist", method: "DELETE" })).status, 200);
   assert.equal((await call(`/api/admin/gallery/${item.id}`, { user: "gallerist" })).status, 404);
   const another = await call("/api/admin/gallery", { user: "gallerist", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ imageUrl: "https://shared.public.blob.vercel-storage.com/content/shared.png" }) });
@@ -257,11 +256,22 @@ test("gallery supports permissioned CRUD, validates image signatures and cleans 
   await call(`/api/admin/gallery/${shared.id}`, { user: "gallerist", method: "DELETE" });
   assert.ok(stored.has("content/shared.png"), "an image referenced by another record is retained");
   await call(`/api/admin/gallery/${secondReference.id}`, { user: "gallerist", method: "DELETE" });
-  assert.equal(stored.has("content/shared.png"), false, "owned image is removed when its final reference is deleted");
+  assert.equal(stored.has("content/shared.png"), true, "deleting a record does not delete existing remote assets");
   const externalResponse = await call("/api/admin/gallery", { user: "gallerist", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ imageUrl: "https://images.example/school.jpg" }) });
   const external = await externalResponse.json();
   await call(`/api/admin/gallery/${external.id}`, { user: "gallerist", method: "DELETE" });
-  assert.equal(stored.size, 0, "external images are never passed to storage cleanup");
+  assert.equal(stored.size, 2, "remote images remain untouched when content records change");
+});
+
+test("unavailable image storage rejects a gallery image before creating a record", async () => {
+  const { imageStorageUnavailableError } = await import("../server/blob-storage.js");
+  uploadFailure = imageStorageUnavailableError();
+  const form = new FormData(); form.set("title", "Temporarily unavailable");
+  form.set("image", new Blob([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1])], { type: "image/png" }), "photo.png");
+  const response = await call("/api/admin/gallery", { user: "gallerist", method: "POST", body: form });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /image uploads are temporarily unavailable/i);
+  assert.equal(state.galleryPhoto.length, 0);
 });
 
 test("shared content cleanup preserves media referenced by homepage banners", async () => {

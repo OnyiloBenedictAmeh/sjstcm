@@ -35,6 +35,22 @@ test("central settings routes require an authorized Admin",async()=>{
   assert.equal((await request("/api/admin/settings")).status,200);
 });
 
+test("disabled production image uploads return 503 without changing settings", async () => {
+  uploadTools.imageUploadsAvailable = false;
+  try {
+    const logo = await fetch(origin + "/api/admin/settings/profile/logo", { method: "POST", headers: { "x-role": "ADMIN", "x-permission": "SYSTEM_MANAGE" }, body: new FormData() });
+    const signature = await fetch(origin + "/api/admin/settings/profile/principal-signature", { method: "POST", headers: { "x-role": "ADMIN", "x-permission": "SYSTEM_MANAGE" }, body: new FormData() });
+    assert.equal(logo.status, 503);
+    assert.match((await logo.json()).error, /logo uploads are temporarily unavailable/i);
+    assert.equal(signature.status, 503);
+    assert.match((await signature.json()).error, /signature uploads are temporarily unavailable/i);
+    assert.equal(storedSignatureFiles, 0);
+    assert.equal(state.revision, 1);
+  } finally {
+    delete uploadTools.imageUploadsAvailable;
+  }
+});
+
 test("settings validation rejects invalid schemes and leaves unspecified result policies unset",async()=>{
   const config=defaultSchoolSettings();
   assert.deepEqual(config.resultPolicies,{absent:null,exempt:null,incomplete:null,retake:null});

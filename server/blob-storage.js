@@ -1,26 +1,13 @@
-export const BLOB_STORAGE_NOT_CONFIGURED = "BLOB_STORAGE_NOT_CONFIGURED";
+export const IMAGE_STORAGE_UNAVAILABLE = "IMAGE_STORAGE_UNAVAILABLE";
 
-export function blobTokenFor(access, env = process.env) {
-  const name = access === "private"
-    ? "BLOB_READ_WRITE_TOKEN"
-    : "CLASS_BLOB_READ_WRITE_TOKEN";
-  const token = env[name];
-
-  if (!token) {
-    const error = new Error(
-      access === "private"
-        ? "Private image storage is not configured."
-        : "Class image storage is not configured."
-    );
-    error.code = BLOB_STORAGE_NOT_CONFIGURED;
-    throw error;
-  }
-
-  return token;
+export function imageStorageUnavailableError() {
+  return Object.assign(new Error("Image storage is temporarily unavailable."), {
+    code: IMAGE_STORAGE_UNAVAILABLE
+  });
 }
 
-export function respondToBlobStorageConfigurationError(res, error, message) {
-  if (error?.code !== BLOB_STORAGE_NOT_CONFIGURED) return false;
+export function respondToImageStorageUnavailable(res, error, message = "Image uploads are temporarily unavailable.") {
+  if (error?.code !== IMAGE_STORAGE_UNAVAILABLE) return false;
   res.status(503).json({ error: message });
   return true;
 }

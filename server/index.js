@@ -14,9 +14,7 @@ import jwt from "jsonwebtoken";
 import multer from "multer";
 import fs from "fs";
 import { createHash, randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
 import path from "path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "url";
 import { PrismaClient } from "@prisma/client";
 import { registerAlumniRoutes } from "./alumni-routes.js";
@@ -31,16 +29,12 @@ import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEma
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
-import { blobTokenFor, respondToBlobStorageConfigurationError } from "./blob-storage.js";
+import { imageStorageUnavailableError, respondToImageStorageUnavailable } from "./blob-storage.js";
 import { createLoginRateLimiter } from "./login-rate-limit.js";
 import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches, studentNameContainsNullByte } from "./student-name-matching.js";
 import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
 import { resolveEnrollmentDepartmentArm, technicalClassKey, validateEnrollmentArm } from "./technical-college-arms.js";
 import { sortStudentsByDepartment, studentEnrollmentFilters } from "./student-list-organization.js";
-
-const requireFromServerModule = createRequire(import.meta.url);
-const { del, get, put } = requireFromServerModule("@vercel/blob");
-
 
 // ============================================================
 // INITIALIZATION
@@ -230,28 +224,11 @@ async function storeUploadedImage(file, folder, access) {
     return {
       photoUrl: `/uploads/${folder}/${file.filename}`,
       localPath: file.path,
-      blobPathname: null,
       access
     };
   }
 
-  const pathname = `${folder}/${createImageFilename(file.originalname)}`;
-  const token = blobTokenFor(access);
-  const blob = await put(pathname, file.buffer, {
-    access,
-    addRandomSuffix: true,
-    contentType: file.mimetype,
-    token
-  });
-
-  return {
-    photoUrl: access === "private"
-      ? privateStudentPhotoUrl(blob.pathname)
-      : blob.url,
-    localPath: null,
-    blobPathname: blob.pathname,
-    access
-  };
+  throw imageStorageUnavailableError();
 }
 
 
@@ -263,15 +240,7 @@ async function cleanupNewImage(image) {
     return;
   }
 
-  if (!image.blobPathname) return;
-
-  try {
-    await del(image.blobPathname, {
-      token: blobTokenFor(image.access)
-    });
-  } catch (error) {
-    console.error("NEW BLOB CLEANUP FAILED; ORPHAN MAY REMAIN:", error.message);
-  }
+  // Vercel image writes are disabled; existing remote images are retained.
 }
 
 
@@ -286,38 +255,7 @@ async function deleteReplacedImage(photoUrl, folder) {
     return;
   }
 
-  // Legacy deployment files and user-provided URLs are preserved.
-  if (photoUrl.startsWith("/uploads/")) return;
-
-  const privatePathname = folder === "students"
-    ? privateStudentPhotoPathname(photoUrl)
-    : null;
-
-  let blobPathname = privatePathname;
-  let access = "private";
-
-  if (!blobPathname && folder === "classes") {
-    try {
-      const parsed = new URL(photoUrl);
-      if (parsed.hostname.endsWith(".public.blob.vercel-storage.com")) {
-        blobPathname = photoUrl;
-        access = "public";
-      }
-    } catch {
-      return;
-    }
-  }
-
-  if (!blobPathname) return;
-
-  try {
-    await del(blobPathname, {
-      token: blobTokenFor(access)
-    });
-  } catch (error) {
-    // Keep deletion best-effort so a replacement's live URL stays usable.
-    console.error("REPLACED BLOB CLEANUP FAILED; OLD IMAGE MAY REMAIN:", error.message);
-  }
+  // Remote Blob objects are intentionally retained during the temporary outage.
 }
 
 
@@ -584,19 +522,16 @@ registerContentRoutes(app, prisma, auth, requirePermission, {
   cleanupNewImage,
   uploadsRoot,
   isVercel,
-  blobDelete: del,
-  blobTokenFor
 });
 registerMainAdminRoutes(app, prisma, auth, requirePermission, getCurrentPermissions);
 registerAccountRoutes(app, prisma, auth, requirePermission, { sign });
 registerResultRoutes(app, prisma, auth, allow, requirePermission);
 registerFormMasterRoutes(app, prisma, auth, allow, requirePermission);
 registerPhase5Routes(app, prisma, auth, allow, requirePermission);
-registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePermission, { imageUpload, storeUploadedImage, cleanupNewImage });
+registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePermission, { imageUpload, storeUploadedImage, cleanupNewImage, imageUploadsAvailable: !isVercel });
 
 
-// Private student images are delivered through this same-origin route.
-// The database stores this app URL, never the private Blob URL or token.
+// Private student image authorization remains enforced while image storage is offline.
 app.get(
   "/api/private-student-photo",
   auth,
@@ -623,26 +558,13 @@ app.get(
 
       if (!student) return res.sendStatus(404);
 
-      const blob = await get(pathname, {
-        access: "private",
-        token: blobTokenFor("private")
-      });
-
-      if (!blob || blob.statusCode !== 200) {
-        return res.sendStatus(404);
-      }
-
-      res.set({
-        "Content-Type": blob.blob.contentType,
-        "Content-Length": String(blob.blob.size),
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, no-store"
-      });
-
-      Readable.fromWeb(blob.stream).pipe(res);
+      return respondToImageStorageUnavailable(
+        res,
+        imageStorageUnavailableError(),
+        "Student photograph display is temporarily unavailable."
+      );
     } catch (error) {
       console.error("PRIVATE STUDENT PHOTO ERROR:", error.message);
-      if (respondToBlobStorageConfigurationError(res, error, "Student photograph storage is temporarily unavailable.")) return;
       res.status(500).json({ error: "Unable to load student photograph." });
     }
   }
@@ -2150,7 +2072,7 @@ app.post(
 
         if (error?.code === "STUDENT_POSSIBLE_DUPLICATE") return res.status(409).json({ code: error.code, error: error.message, matches: error.matches || [] });
         if (error?.code === "STUDENT_DUPLICATE_OVERRIDE_FORBIDDEN") return res.status(403).json({ code: error.code, error: error.message });
-        if (respondToBlobStorageConfigurationError(res, error, "Student photo storage is unavailable. The student record was not created.")) return;
+        if (respondToImageStorageUnavailable(res, error, "Student photo uploads are temporarily unavailable. The student record was not created.")) return;
 
 
         if (
@@ -2562,7 +2484,7 @@ app.post(
         }
 
 
-        if (respondToBlobStorageConfigurationError(res, error, "Student photo storage is unavailable. The photograph was not changed.")) return;
+        if (respondToImageStorageUnavailable(res, error, "Student photo uploads are temporarily unavailable. The photograph was not changed.")) return;
 
         console.error(
           "STUDENT PHOTO ERROR:",
@@ -3212,7 +3134,7 @@ app.post(
         }
 
 
-        if (respondToBlobStorageConfigurationError(res, error, "Class photo storage is unavailable. The existing image was not changed.")) return;
+        if (respondToImageStorageUnavailable(res, error, "Class photo uploads are temporarily unavailable. The existing image was not changed.")) return;
 
         console.error(
           "CLASS PHOTO UPLOAD ERROR:",

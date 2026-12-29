@@ -1,5 +1,5 @@
 import { registerHomepageBannerRoutes } from "./homepage-banner-routes.js";
-import { respondToBlobStorageConfigurationError } from "./blob-storage.js";
+import { respondToImageStorageUnavailable } from "./blob-storage.js";
 import { SCHOOL_DEPARTMENTS, isSchoolDepartment } from "./school-departments.js";
 
 const CONTENT_TYPES = {
@@ -24,7 +24,7 @@ const validDate = value => {
 const fail = (res, message) => res.status(400).json({ error: message });
 
 function routeError(res, error, label) {
-  if (respondToBlobStorageConfigurationError(res, error, "Content image storage is temporarily unavailable.")) return;
+  if (respondToImageStorageUnavailable(res, error, "Content image uploads are temporarily unavailable.")) return;
   if (error?.code === "P2002") return res.status(409).json({ error: "A record with that name or slug already exists." });
   if (error?.code === "P2025") return res.status(404).json({ error: "Content record not found." });
   console.error(`${label}:`, error);
@@ -40,7 +40,7 @@ function imageSignature(buffer, mime) {
 }
 
 export function registerContentRoutes(app, prisma, auth, requirePermission, uploadTools) {
-  const { imageUpload, storeUploadedImage, cleanupNewImage, uploadsRoot, isVercel, blobDelete, blobTokenFor } = uploadTools;
+  const { imageUpload, storeUploadedImage, cleanupNewImage, uploadsRoot, isVercel } = uploadTools;
   const verifyUpload = async (req, res, next) => {
     if (!req.file) return next();
     try {
@@ -74,13 +74,7 @@ export function registerContentRoutes(app, prisma, auth, requirePermission, uplo
       if (target.startsWith(path.resolve(uploadsRoot, "content") + path.sep)) await fs.rm(target, { force: true });
       return;
     }
-    try {
-      const parsed = new URL(url);
-      if (!parsed.hostname.endsWith(".public.blob.vercel-storage.com")) return;
-      const pathname = decodeURIComponent(parsed.pathname).replace(/^\//, "");
-      if (!pathname.startsWith("content/") || pathname.includes("..")) return;
-      await blobDelete(pathname, { token: blobTokenFor("public") });
-    } catch { /* Preserve uncertain or external resources. */ }
+    // Remote and externally hosted images are intentionally retained.
   }
 
   const upload = (req, res, next) => {

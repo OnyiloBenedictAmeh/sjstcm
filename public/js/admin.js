@@ -19,6 +19,33 @@ const $$ = selector => [
   ...document.querySelectorAll(selector)
 ];
 
+function disableUnavailableImageUploads(root = document) {
+  const inputs = [];
+  if (root.matches?.('input[type="file"][accept*="image"]')) inputs.push(root);
+  inputs.push(...(root.querySelectorAll?.('input[type="file"][accept*="image"]') || []));
+  for (const input of inputs) {
+    if (input.dataset.imageUploadUnavailable === "true") continue;
+    input.dataset.imageUploadUnavailable = "true";
+    input.disabled = true;
+    input.title = "Image uploads are temporarily unavailable.";
+    const note = document.createElement("small");
+    note.className = "help-text image-upload-unavailable";
+    note.setAttribute("role", "status");
+    note.textContent = "Image uploads are temporarily unavailable. Existing images and image URLs are unchanged.";
+    input.insertAdjacentElement("afterend", note);
+  }
+}
+
+disableUnavailableImageUploads();
+if (typeof MutationObserver === "function") {
+  const imageUploadObserver = new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE) disableUnavailableImageUploads(node);
+    }
+  });
+  imageUploadObserver.observe(document.documentElement, { childList: true, subtree: true });
+}
+
 
 function escapeHTML(value) {
   return String(value ?? "")
