@@ -14,11 +14,11 @@ import jwt from "jsonwebtoken";
 import multer from "multer";
 import fs from "fs";
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import path from "path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "url";
 import { PrismaClient } from "@prisma/client";
-import { del, get, put } from "@vercel/blob";
 import { registerAlumniRoutes } from "./alumni-routes.js";
 import { registerContentRoutes } from "./content-routes.js";
 import { registerMainAdminRoutes } from "./main-admin-routes.js";
@@ -37,6 +37,9 @@ import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches, studentName
 import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
 import { resolveEnrollmentDepartmentArm, technicalClassKey, validateEnrollmentArm } from "./technical-college-arms.js";
 import { sortStudentsByDepartment, studentEnrollmentFilters } from "./student-list-organization.js";
+
+const requireFromServerModule = createRequire(import.meta.url);
+const { del, get, put } = requireFromServerModule("@vercel/blob");
 
 
 // ============================================================
