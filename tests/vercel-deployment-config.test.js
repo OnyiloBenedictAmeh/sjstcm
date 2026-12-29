@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 test("Vercel Express function includes the complete Vercel Blob distribution", async () => {
   const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-  assert.ok(config.functions?.["server.js"]);
+  assert.ok(config.functions?.["server/index.js"]);
   const includePatterns = Object.values(config.functions).map(fn => fn.includeFiles).flat();
 
   assert.ok(includePatterns.some(pattern => pattern === "node_modules/@vercel/blob/dist/**"));
