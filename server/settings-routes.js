@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { currentSchoolSettings, defaultReportSheet, defaultSchoolSettings, saveSettingsVersion, validateSettingsSection } from "./central-settings.js";
+import { respondToBlobStorageConfigurationError } from "./blob-storage.js";
 
 const errorResponse = (res, message, status = 400) => res.status(status).json({ error: message });
 const imageUploadError = (res, error, label) => {
@@ -87,6 +88,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
           console.error("SCHOOL LOGO SAVE ERROR:", saveError);
           if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset);
           else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
+          if (respondToBlobStorageConfigurationError(res, saveError, "School logo storage is temporarily unavailable.")) return;
           if (["P2002", "P2034"].includes(saveError?.code)) return errorResponse(res, "School settings changed while the logo was being saved. The logo was not applied; reload settings and retry.", 409);
           return errorResponse(res, "Unable to save the school logo.", 500);
         }
@@ -118,6 +120,7 @@ export function registerSchoolSettingsRoutes(app, prisma, auth, allow, requirePe
         } catch (saveError) {
           console.error("PRINCIPAL SIGNATURE SAVE ERROR:", saveError);
           if (uploadedAsset) await uploadTools.cleanupNewImage?.(uploadedAsset); else await uploadTools.cleanupNewImage?.({ localPath: req.file?.path });
+          if (respondToBlobStorageConfigurationError(res, saveError, "Principal signature storage is temporarily unavailable.")) return;
           if (["P2002", "P2034"].includes(saveError?.code)) return errorResponse(res, "School settings changed while the signature was being saved. The signature was not applied; reload settings and retry.", 409);
           return errorResponse(res, "Unable to save the principal signature.", 500);
         }

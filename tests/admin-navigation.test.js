@@ -165,7 +165,8 @@ test("Homepage Banner editor provides accessible image upload, preview, publicat
   for (const id of ["homepage-banner-form", "homepage-banner-list", "homepage-banner-form-status", "homepage-banner-limit", "homepage-banner-image-preview", "homepage-banner-preview-heading", "homepage-banner-preview-description"]) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(html, /name="imageAlt"[^>]*required/);
+  assert.match(html, /name="imageAlt" maxlength="500" autocomplete="off"/);
+  assert.doesNotMatch(html, /name="imageAlt"[^>]*required/);
   assert.match(html, /name="heading"[^>]*required/);
   assert.match(html, /name="image" type="file" accept="image\/jpeg,image\/png,image\/webp"/);
   assert.match(html, /name="isPublished" type="checkbox"/);

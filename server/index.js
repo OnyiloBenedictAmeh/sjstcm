@@ -31,6 +31,8 @@ import { createEmailVerificationService, loginRequiresVerifiedEmail, registerEma
 import { createAuthMiddleware } from "./session-auth.js";
 import { provisionStudentPortalAccount, registerAccountRoutes } from "./account-routes.js";
 import { assignNextStudentId } from "./student-id.js";
+import { blobTokenFor, respondToBlobStorageConfigurationError } from "./blob-storage.js";
+import { createLoginRateLimiter } from "./login-rate-limit.js";
 import { duplicateOverrideIsRecorded, lockAndFindStudentNameMatches, studentNameContainsNullByte } from "./student-name-matching.js";
 import { validateDepartmentChoice, saveEnrollmentDepartment } from "./student-department-assignments.js";
 import { resolveEnrollmentDepartmentArm, technicalClassKey, validateEnrollmentArm } from "./technical-college-arms.js";
@@ -215,23 +217,6 @@ function privateStudentPhotoPathname(photoUrl) {
   } catch {
     return null;
   }
-}
-
-
-function blobTokenFor(access) {
-  const token = access === "private"
-    ? process.env.BLOB_READ_WRITE_TOKEN
-    : process.env.CLASS_BLOB_READ_WRITE_TOKEN;
-
-  if (!token) {
-    throw new Error(
-      access === "private"
-        ? "Private image storage is not configured."
-        : "Class image storage is not configured."
-    );
-  }
-
-  return token;
 }
 
 
@@ -654,6 +639,7 @@ app.get(
       Readable.fromWeb(blob.stream).pipe(res);
     } catch (error) {
       console.error("PRIVATE STUDENT PHOTO ERROR:", error.message);
+      if (respondToBlobStorageConfigurationError(res, error, "Student photograph storage is temporarily unavailable.")) return;
       res.status(500).json({ error: "Unable to load student photograph." });
     }
   }
@@ -682,6 +668,7 @@ app.get(
 
 app.post(
   "/api/auth/login",
+  createLoginRateLimiter(),
   async (req, res) => {
 
     let loginStage = "request validation";
@@ -2160,6 +2147,7 @@ app.post(
 
         if (error?.code === "STUDENT_POSSIBLE_DUPLICATE") return res.status(409).json({ code: error.code, error: error.message, matches: error.matches || [] });
         if (error?.code === "STUDENT_DUPLICATE_OVERRIDE_FORBIDDEN") return res.status(403).json({ code: error.code, error: error.message });
+        if (respondToBlobStorageConfigurationError(res, error, "Student photo storage is unavailable. The student record was not created.")) return;
 
 
         if (
@@ -2570,6 +2558,8 @@ app.post(
           if (!uploadedImage) deleteUploadedFile(req.file?.path);
         }
 
+
+        if (respondToBlobStorageConfigurationError(res, error, "Student photo storage is unavailable. The photograph was not changed.")) return;
 
         console.error(
           "STUDENT PHOTO ERROR:",
@@ -3218,6 +3208,8 @@ app.post(
           if (!uploadedImage) deleteUploadedFile(req.file?.path);
         }
 
+
+        if (respondToBlobStorageConfigurationError(res, error, "Class photo storage is unavailable. The existing image was not changed.")) return;
 
         console.error(
           "CLASS PHOTO UPLOAD ERROR:",

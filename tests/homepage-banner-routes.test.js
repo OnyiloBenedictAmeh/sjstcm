@@ -4,12 +4,14 @@ import express from "express";
 import multer from "multer";
 import { createServer } from "node:http";
 import { registerHomepageBannerRoutes } from "../server/homepage-banner-routes.js";
+import { BLOB_STORAGE_NOT_CONFIGURED } from "../server/blob-storage.js";
 
 let server, origin;
 let rows = [];
 let transactionTail = Promise.resolve();
 let sequence = 0;
 let cleanupCount = 0;
+let storageFailure = null;
 const permissions = { admin: ["ADMIN"], editor: ["CONTENT_MANAGE"], reader: ["CONTENT_VIEW"], none: [] };
 const clone = value => value == null ? value : structuredClone(value);
 
@@ -67,7 +69,7 @@ const requirePermission = (...required) => (req, res, next) => {
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, ["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) });
 const uploadTools = {
   imageUpload,
-  storeUploadedImage: async (_file, folder) => ({ photoUrl: `https://test.public.blob.vercel-storage.com/${folder}/image-${++sequence}.png`, blobPathname: `${folder}/image-${sequence}.png`, access: "public" }),
+  storeUploadedImage: async (_file, folder) => { if (storageFailure) throw storageFailure; return { photoUrl: `https://test.public.blob.vercel-storage.com/${folder}/image-${++sequence}.png`, blobPathname: `${folder}/image-${sequence}.png`, access: "public" }; },
   cleanupNewImage: async () => { cleanupCount++; }
 };
 
@@ -80,7 +82,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); });
-beforeEach(() => { rows = []; sequence = 0; cleanupCount = 0; transactionTail = Promise.resolve(); });
+beforeEach(() => { rows = []; sequence = 0; cleanupCount = 0; storageFailure = null; transactionTail = Promise.resolve(); });
 
 const call = (path, { user, method = "GET", body, multipart = false, headers = {} } = {}) => fetch(`${origin}${path}`, {
   method,
@@ -92,6 +94,26 @@ const create = async (overrides = {}, user = "editor", key = `banner-attempt-${+
   const response = await call("/api/admin/homepage-banners", { user, method: "POST", body: valid(overrides), headers: { "Idempotency-Key": key } });
   return { response, banner: await response.json() };
 };
+
+test("missing public Blob configuration returns 503 and does not save a homepage banner", async () => {
+  storageFailure = Object.assign(new Error("Class image storage is not configured."), { code: BLOB_STORAGE_NOT_CONFIGURED });
+  const form = new FormData();
+  form.set("heading", "Welcome");
+  form.set("imageAlt", "Students at school");
+  form.set("image", new Blob([Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0])], { type: "image/png" }), "banner.png");
+
+  const response = await call("/api/admin/homepage-banners", {
+    user: "editor",
+    method: "POST",
+    multipart: true,
+    body: form,
+    headers: { "Idempotency-Key": "banner-storage-configuration-test" }
+  });
+
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /image storage is temporarily unavailable/i);
+  assert.equal(rows.length, 0);
+});
 
 test("admin banner management requires authentication and CONTENT_MANAGE", async () => {
   for (const [path, method] of [["/api/admin/homepage-banners", "GET"], ["/api/admin/homepage-banners", "POST"], ["/api/admin/homepage-banners/x", "PUT"], ["/api/admin/homepage-banners/x/publication", "PATCH"], ["/api/admin/homepage-banners/x", "DELETE"]]) {

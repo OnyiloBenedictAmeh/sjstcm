@@ -1,3 +1,5 @@
+import { respondToBlobStorageConfigurationError } from "./blob-storage.js";
+
 const PUBLIC_FIELDS = {
   id: true,
   imageUrl: true,
@@ -27,6 +29,7 @@ const fail = (res, message) => res.status(400).json({ error: message });
 const bannerCreateId = key => `banner-${key}`;
 const validCreateKey = key => typeof key === "string" && /^[a-zA-Z0-9_-]{20,128}$/.test(key);
 const routeError = (res, error, label) => {
+  if (respondToBlobStorageConfigurationError(res, error, "Homepage banner image storage is temporarily unavailable.")) return;
   if (error instanceof BannerLimitError) return res.status(409).json({ error: error.message });
   if (error instanceof BannerNotFoundError || error?.code === "P2025") return res.status(404).json({ error: "Homepage banner not found." });
   console.error(`${label}:`, error);

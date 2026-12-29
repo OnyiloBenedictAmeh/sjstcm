@@ -1,4 +1,5 @@
 import { registerHomepageBannerRoutes } from "./homepage-banner-routes.js";
+import { respondToBlobStorageConfigurationError } from "./blob-storage.js";
 import { SCHOOL_DEPARTMENTS, isSchoolDepartment } from "./school-departments.js";
 
 const CONTENT_TYPES = {
@@ -23,6 +24,7 @@ const validDate = value => {
 const fail = (res, message) => res.status(400).json({ error: message });
 
 function routeError(res, error, label) {
+  if (respondToBlobStorageConfigurationError(res, error, "Content image storage is temporarily unavailable.")) return;
   if (error?.code === "P2002") return res.status(409).json({ error: "A record with that name or slug already exists." });
   if (error?.code === "P2025") return res.status(404).json({ error: "Content record not found." });
   console.error(`${label}:`, error);
